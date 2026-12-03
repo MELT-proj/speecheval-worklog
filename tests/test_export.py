@@ -161,3 +161,18 @@ def test_symlinked_campaigns_are_skipped_unless_asked_for(tmp_path):
 
     followed = export.export_tree(root, tmp_path / "out2", include=["*"], jobs=1, follow_links=True)
     assert {entry["path"].split("/", 1)[0] for entry in followed["files"]} == {"mine", "borrowed"}
+
+
+def test_re_export_drops_mirrors_of_deleted_logs(tmp_path):
+    root = tmp_path / "runs"
+    keep = _write_log(root, "c", "m/b/s/keep.json", _log())
+    gone = _write_log(root, "c", "m/b/s/gone.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    stale = out / "data" / "c" / "logs" / "m" / "b" / "s" / "gone.json.gz"
+    assert stale.exists()
+    gone.unlink()
+    manifest = export.export_tree(root, out, include=["*"], jobs=1)
+    assert not stale.exists()
+    assert [entry["path"] for entry in manifest["files"]] == ["c/logs/m/b/s/keep.json"]
+    assert keep.exists()

@@ -152,6 +152,7 @@ def export_tree(
     else:
         results = [_export_one(task) for task in tasks]
     files = [entry for entry in results if entry is not None]
+    _prune_stale(out, {entry["gz"] for entry in files})
 
     manifest = {
         "format": FORMAT_VERSION,
@@ -174,6 +175,19 @@ def export_tree(
     write_manifest(out, manifest)
     write_readme(out, manifest)
     return manifest
+
+
+def _prune_stale(out: Path, keep: set[str]) -> None:
+    """Delete mirrors from earlier runs whose source log no longer exists."""
+    data = Path(out) / "data"
+    if not data.is_dir():
+        return
+    for target in data.rglob("*.json.gz"):
+        if str(target.relative_to(out)) not in keep:
+            target.unlink()
+    for directory in sorted((path for path in data.rglob("*") if path.is_dir()), reverse=True):
+        if not any(directory.iterdir()):
+            directory.rmdir()
 
 
 def write_manifest(out: Path, manifest: dict) -> None:
