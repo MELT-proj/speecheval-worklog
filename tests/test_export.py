@@ -1,0 +1,163 @@
+"""The HF export: trim one log, mirror a tree, upload and download it."""
+
+from __future__ import annotations
+
+import gzip
+import json
+from pathlib import Path
+
+from worklog import export
+
+
+def _log(samples=2, error=None):
+    return {
+        "version": 1,
+        "status": "success",
+        "eval": {"task": "asr"},
+        "metadata": {"melteval_benchmark": "b"},
+        "results": {"scores": [{"metrics": {"corpus_wer_raw": {"value": 0.1}}}]},
+        "samples": [
+            {
+                "id": f"s{i}",
+                "input": "clip.wav",
+                "output": {"completion": "hello"},
+                "scores": {"asr_scorer": {"value": {"wer_errors": 1, "ref_words": 2}}},
+                "events": [{"big": "x" * 100}],
+                "events_data": {"big": "y" * 100},
+                "attachments": {"audio/wav": "z" * 100},
+                "history": [{"turn": 1}],
+                "error": error,
+            }
+            for i in range(samples)
+        ],
+    }
+
+
+def test_trim_drops_event_streams_but_keeps_the_metrics_and_completions():
+    trimmed = export.trim_log(_log())
+    sample = trimmed["samples"][0]
+    assert trimmed["results"] == _log()["results"]
+    assert sample["output"] == {"completion": "hello"}
+    assert sample["scores"] == _log()["samples"][0]["scores"]
+    for dropped in ("events", "events_data", "attachments", "history"):
+        assert dropped not in sample
+
+
+def test_trim_caps_the_error_text_unless_asked_to_keep_it():
+    long_error = "x" * 5000
+    capped = export.trim_log(_log(error=long_error), error_chars=2000)
+    assert len(capped["samples"][0]["error"]) < len(long_error)
+    assert capped["samples"][0]["error"].startswith("x" * 2000)
+    kept = export.trim_log(_log(error=long_error), error_chars=None)
+    assert kept["samples"][0]["error"] == long_error
+
+
+def _write_log(root: Path, campaign: str, rel: str, data: dict) -> Path:
+    path = root / campaign / "logs" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_export_tree_writes_gzipped_mirror_and_a_verifiable_manifest(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "keep-me", "m/b/s/a.json", _log())
+    _write_log(root, "skip-me", "m/b/s/b.json", _log())
+    out = tmp_path / "out"
+    manifest = export.export_tree(root, out, include=["keep-me"], jobs=1)
+
+    mirrored = out / "data" / "keep-me" / "logs" / "m" / "b" / "s" / "a.json.gz"
+    assert mirrored.exists() and not (out / "data" / "skip-me").exists()
+    with gzip.open(mirrored, "rt") as handle:
+        payload = json.loads(handle.read())
+    assert "events" not in payload["samples"][0]
+    assert payload["results"] == _log()["results"]
+
+    on_disk = json.loads((out / "manifest.json").read_text())
+    assert on_disk == manifest
+    assert manifest["counts"]["files"] == 1
+    entry = manifest["files"][0]
+    assert entry["path"] == "keep-me/logs/m/b/s/a.json"
+    assert entry["sha256"] == export.sha256_file(mirrored)
+    assert entry["raw_bytes"] == (root / "keep-me" / "logs" / "m" / "b" / "s" / "a.json").stat().st_size
+    assert export.verify_export(out) == []
+
+
+def test_verify_reports_a_corrupted_file(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    target = out / "data" / "c" / "logs" / "m" / "b" / "s" / "a.json.gz"
+    target.write_bytes(b"not the file")
+    assert export.verify_export(out) == [f"corrupt: {target.relative_to(out)}"]
+
+
+class FakeHub:
+    """Records the calls the upload/download layer makes; no network."""
+
+    def __init__(self, snapshot=None):
+        self.snapshot = snapshot
+        self.calls = []
+
+    def create_repo(self, repo_id, **kwargs):
+        self.calls.append(("create_repo", repo_id, kwargs))
+
+    def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
+        self.calls.append(("upload_file", path_in_repo, kwargs))
+
+    def upload_folder(self, folder_path, path_in_repo, **kwargs):
+        self.calls.append(("upload_folder", path_in_repo, kwargs))
+
+    def snapshot_download(self, repo_id, **kwargs):
+        self.calls.append(("snapshot_download", repo_id, kwargs))
+        return str(self.snapshot)
+
+
+def test_upload_creates_the_dataset_and_commits_once_per_campaign(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "a", "m/b/s/one.json", _log())
+    _write_log(root, "b", "m/b/s/two.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    hub = FakeHub()
+
+    export.upload_export(out, "user/name", token="hf_x", hub=hub)
+
+    assert ("create_repo", "user/name", {"repo_type": "dataset", "exist_ok": True, "token": "hf_x", "private": False}) in hub.calls
+    uploaded = [call[1] for call in hub.calls if call[0] != "create_repo"]
+    assert uploaded[0] == "manifest.json"
+    assert "README.md" in uploaded
+    assert "data/a" in uploaded and "data/b" in uploaded
+
+
+def test_download_extracts_the_mirror_and_verifies_it(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    hub = FakeHub(snapshot=out)
+
+    dest = tmp_path / "dest"
+    export.download_export("user/name", dest, token="hf_x", hub=hub)
+
+    restored = dest / "runs" / "c" / "logs" / "m" / "b" / "s" / "a.json"
+    assert json.loads(restored.read_text())["results"] == _log()["results"]
+    assert (dest / "manifest.json").exists()
+
+
+def test_symlinked_campaigns_are_skipped_unless_asked_for(tmp_path):
+    root = tmp_path / "runs"
+    own = tmp_path / "elsewhere" / "borrowed"
+    _write_log(own.parent, "borrowed", "m/b/s/a.json", _log())
+    root.mkdir()
+    (root / "borrowed").symlink_to(own)
+    _write_log(root, "mine", "m/b/s/a.json", _log())
+
+    out = tmp_path / "out"
+    manifest = export.export_tree(root, out, include=["*"], jobs=1)
+    assert [entry["path"] for entry in manifest["files"]] == ["mine/logs/m/b/s/a.json"]
+    assert manifest["skipped_links"] == ["borrowed"]
+
+    followed = export.export_tree(root, tmp_path / "out2", include=["*"], jobs=1, follow_links=True)
+    assert {entry["path"].split("/", 1)[0] for entry in followed["files"]} == {"mine", "borrowed"}

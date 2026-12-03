@@ -1,0 +1,319 @@
+"""Export the dashboard's logs as a gzipped mirror, and move it through HF.
+
+The inspect logs carry far more than the worklog shows: every sample's event
+stream, its attachments and its agent history. This module writes a mirror
+that keeps everything the dashboard reads — top-level metadata, results,
+stats and status, and each sample's input/target/output/scores/messages —
+and drops only the four sample keys listed in ``DROP_SAMPLE_KEYS``. Per-sample
+``error`` text is capped by default because retry storms can carry hundreds of
+megabytes of it (see ``error_chars``).
+
+Layout, both on disk and in the dataset repo::
+
+    manifest.json          counts, hashes and the trim policy
+    README.md              the dataset card, generated
+    data/<campaign>/logs/…/<log>.json.gz
+
+HuggingFace is an optional dependency: the upload and download helpers import
+``huggingface_hub`` lazily, so the export itself needs nothing beyond the
+standard library.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import gzip
+import hashlib
+import io
+import json
+from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+
+FORMAT_VERSION = 1
+DROP_SAMPLE_KEYS = ("events", "events_data", "attachments", "history")
+DEFAULT_ERROR_CHARS = 2000
+_MANIFEST = "manifest.json"
+_README = "README.md"
+
+
+def trim_log(log: dict, *, error_chars: int | None = DEFAULT_ERROR_CHARS) -> dict:
+    """One log with event streams, attachments and history dropped from its samples.
+
+    Every top-level key is kept. Per sample, the dashboard's inspector reads
+    input/target/output/scores/messages/metadata/error, so those stay; only
+    the keys in :data:`DROP_SAMPLE_KEYS` go. A string ``error`` longer than
+    *error_chars* is truncated (``None`` keeps it whole).
+    """
+    samples = log.get("samples")
+    if not isinstance(samples, list):
+        return log
+    trimmed = dict(log)
+    kept: list[dict] = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            kept.append(sample)
+            continue
+        entry = {key: value for key, value in sample.items() if key not in DROP_SAMPLE_KEYS}
+        error = entry.get("error")
+        if error_chars is not None and isinstance(error, str) and len(error) > error_chars:
+            entry["error"] = error[:error_chars]
+        kept.append(entry)
+    trimmed["samples"] = kept
+    return trimmed
+
+
+def sha256_file(path: Path) -> str:
+    """The hex digest of one file, read in chunks so big logs never sit in RAM."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _campaigns(root: Path, include: Iterable[str], ignore: Iterable[str]) -> Iterable[Path]:
+    """Every campaign folder under *root* matching the include globs, ignores applied."""
+    if not root.is_dir():
+        return
+    for campaign in sorted(root.iterdir()):
+        if not campaign.is_dir():
+            continue
+        if not any(fnmatch.fnmatch(campaign.name, pat) for pat in include):
+            continue
+        if any(fnmatch.fnmatch(str(campaign), pat) for pat in ignore):
+            continue
+        yield campaign
+
+
+def _export_one(task: tuple[str, str, str, int | None]) -> dict | None:
+    """Trim, gzip and hash one log; the worker for both serial and parallel runs.
+
+    The campaign-relative path is computed by the caller, so a campaign that is
+    a symlink to another tree never has to be resolved (and cannot escape the
+    mirror's layout).
+    """
+    source, out, source_relative, error_chars = task
+    src = Path(source)
+    try:
+        raw = src.read_bytes()
+        log = json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        return None
+    trimmed = trim_log(log, error_chars=error_chars)
+    body = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=body, mtime=0) as gz:
+        gz.write(json.dumps(trimmed, separators=(",", ":")).encode())
+    target = Path(out) / "data" / f"{source_relative}.gz"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body.getvalue())
+    return {
+        "path": source_relative,
+        "gz": str(target.relative_to(out)),
+        "sha256": sha256_file(target),
+        "bytes": target.stat().st_size,
+        "raw_bytes": len(raw),
+    }
+
+
+def export_tree(
+    root: Path,
+    out: Path,
+    *,
+    include: Iterable[str] = ("*",),
+    ignore: Iterable[str] = (),
+    jobs: int = 1,
+    error_chars: int | None = DEFAULT_ERROR_CHARS,
+    follow_links: bool = False,
+) -> dict:
+    """Mirror *root* into *out* as ``data/**/*.json.gz`` plus a manifest and card.
+
+    Logs that are not valid JSON are skipped and left out of the manifest, so a
+    half-written log never poisons the export. Campaigns that are symlinks are
+    skipped unless *follow_links* is set — a shared scratch tree routinely links
+    other people's runs, and publishing those is not this tool's call.
+    Returns the manifest dict (also written to ``<out>/manifest.json``).
+    """
+    root, out = Path(root), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    sources: list[tuple[Path, str]] = []
+    skipped_links: list[str] = []
+    for campaign in _campaigns(root, include, ignore):
+        if campaign.is_symlink() and not follow_links:
+            skipped_links.append(campaign.name)
+            continue
+        for path in sorted(campaign.rglob("*.json")):
+            sources.append((path, path.relative_to(root).as_posix()))
+    tasks = [(str(path), str(out), rel, error_chars) for path, rel in sources]
+    if jobs > 1 and len(tasks) > 1:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            results = list(pool.map(_export_one, tasks))
+    else:
+        results = [_export_one(task) for task in tasks]
+    files = [entry for entry in results if entry is not None]
+
+    manifest = {
+        "format": FORMAT_VERSION,
+        "generator": f"worklog-export/{FORMAT_VERSION}",
+        "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "root": str(root),
+        "include": list(include),
+        "ignore": list(ignore),
+        "dropped_sample_keys": list(DROP_SAMPLE_KEYS),
+        "error_chars": error_chars,
+        "follow_links": follow_links,
+        "skipped_links": skipped_links,
+        "files": files,
+        "counts": {
+            "files": len(files),
+            "bytes": sum(entry["bytes"] for entry in files),
+            "raw_bytes": sum(entry["raw_bytes"] for entry in files),
+        },
+    }
+    write_manifest(out, manifest)
+    write_readme(out, manifest)
+    return manifest
+
+
+def write_manifest(out: Path, manifest: dict) -> None:
+    """Write the manifest with stable formatting."""
+    (Path(out) / _MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def write_readme(out: Path, manifest: dict) -> None:
+    """Generate the dataset card that explains what this mirror is."""
+    counts = manifest["counts"]
+    ratio = counts["bytes"] / counts["raw_bytes"] if counts["raw_bytes"] else 0.0
+    card = f"""# SpeechEval worklog logs (trimmed)
+
+A mirror of inspect evaluation logs shaped for the SpeechEval worklog
+dashboard. Every log keeps its top-level metadata/results/stats/status and each
+sample's input, target, output, scores, messages and metadata; only the
+per-sample event stream, attachments and agent history are dropped
+({", ".join(manifest["dropped_sample_keys"])}). Per-sample error text is
+{"kept whole" if manifest["error_chars"] is None else f"capped at {manifest['error_chars']} characters"}.
+
+- source root: `{manifest["root"]}`
+- campaign globs: `{", ".join(manifest["include"])}`
+- files: {counts["files"]:,}
+- size: {counts["bytes"] / 1e9:.2f} GB gzipped (from {counts["raw_bytes"] / 1e9:.1f} GB raw, {ratio:.0%})
+
+Layout: `data/<campaign>/logs/.../<log>.json.gz`, plus `manifest.json`
+(sha256 per file) and this card.
+
+Download and restore a local, uncompressed mirror the dashboard can read:
+
+```bash
+python scripts/export_hf.py download --repo <user>/<dataset> --dest <dir>
+```
+
+The restored tree is `<dir>/<root name>/<campaign>/logs/...`; point the
+worklog's `roots` at `<dir>/<root name>` (or set `WORKLOG_CACHE` elsewhere and
+warm the cache once).
+"""
+    (Path(out) / _README).write_text(card)
+
+
+def verify_export(out: Path) -> list[str]:
+    """Check every manifest file exists and matches its sha256; empty means clean."""
+    out = Path(out)
+    manifest_path = out / _MANIFEST
+    if not manifest_path.exists():
+        return [f"missing: {_MANIFEST}"]
+    manifest = json.loads(manifest_path.read_text())
+    problems: list[str] = []
+    for entry in manifest.get("files", []):
+        target = out / entry["gz"]
+        if not target.exists():
+            problems.append(f"missing: {entry['gz']}")
+        elif sha256_file(target) != entry["sha256"]:
+            problems.append(f"corrupt: {entry['gz']}")
+    return problems
+
+
+def _hub() -> object:
+    """Import ``huggingface_hub`` on demand, with an install hint."""
+    try:
+        import huggingface_hub
+    except ImportError as error:  # pragma: no cover - exercised by the missing-dep CLI path
+        raise SystemExit(
+            "huggingface_hub is not installed; run `uv pip install huggingface_hub` "
+            "or `pip install huggingface_hub` in this environment."
+        ) from error
+    return huggingface_hub.HfApi()
+
+
+def upload_export(
+    out: Path,
+    repo_id: str,
+    *,
+    token: str | None = None,
+    private: bool = False,
+    hub: object | None = None,
+) -> None:
+    """Upload the mirror to a dataset repo, one commit per campaign folder.
+
+    The manifest is uploaded first and the data folders one commit each, so a
+    failed upload resumes over the campaigns that already landed.
+    """
+    out = Path(out)
+    manifest = out / _MANIFEST
+    if not manifest.exists():
+        raise SystemExit(f"no manifest at {manifest}; run `export` first")
+    hub = hub or _hub()
+    hub.create_repo(repo_id, repo_type="dataset", exist_ok=True, token=token, private=private)
+    for name in (_MANIFEST, _README):
+        path = out / name
+        if path.exists():
+            hub.upload_file(
+                path_or_fileobj=str(path),
+                path_in_repo=name,
+                repo_id=repo_id,
+                repo_type="dataset",
+                token=token,
+                commit_message=f"worklog export: {name}",
+            )
+    for campaign in sorted((out / "data").iterdir()):
+        if campaign.is_dir():
+            hub.upload_folder(
+                folder_path=str(campaign),
+                path_in_repo=f"data/{campaign.name}",
+                repo_id=repo_id,
+                repo_type="dataset",
+                token=token,
+                commit_message=f"worklog export: {campaign.name}",
+            )
+
+
+def download_export(
+    repo_id: str,
+    dest: Path,
+    *,
+    token: str | None = None,
+    hub: object | None = None,
+) -> dict:
+    """Download the dataset, verify it and restore an uncompressed mirror.
+
+    Restores to ``<dest>/<root name>/<campaign>/logs/...`` — the layout the
+    worklog expects — and copies the manifest and card next to it. Returns the
+    manifest.
+    """
+    hub = hub or _hub()
+    snapshot = Path(hub.snapshot_download(repo_id, repo_type="dataset", token=token))
+    problems = verify_export(snapshot)
+    if problems:
+        raise SystemExit("download failed verification: " + "; ".join(problems[:5]))
+    manifest = json.loads((snapshot / _MANIFEST).read_text())
+    dest = Path(dest)
+    base = dest / Path(manifest["root"]).name
+    for entry in manifest["files"]:
+        target = base / entry["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(snapshot / entry["gz"], "rb") as source:
+            target.write_bytes(source.read())
+    for name in (_MANIFEST, _README):
+        source = snapshot / name
+        if source.exists():
+            (dest / name).write_text(source.read_text())
+    return manifest

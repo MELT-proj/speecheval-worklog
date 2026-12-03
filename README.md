@@ -154,6 +154,38 @@ to a 1 GB budget, oldest sidecars first (a failed sweep is ignored — it can
 never fail a request). `run`, `q`, `sort`, `filter` and `offset` all live in
 the URL, so any page of samples is linkable as-is.
 
+## Sharing the logs on HuggingFace
+
+`scripts/export_hf.py` builds a trimmed, gzipped mirror of the logs the
+dashboard reads and moves it through an HF dataset repo. Trimmed means: every
+top-level log key and each sample's input/target/output/scores/messages/
+metadata are kept; only `events`, `events_data`, `attachments` and `history`
+are dropped, and per-sample `error` text is capped at 2,000 chars
+(`--keep-errors` keeps it whole). The mirror is usually ~1-2% of the raw tree.
+
+```bash
+# build from worklog.yaml's roots/include (skips symlinked campaigns)
+python scripts/export_hf.py export --out /mnt/scratch-artemis/giuseppe/worklog-hf/export
+
+# check it, then upload (HF_TOKEN is read from the environment)
+python scripts/export_hf.py verify --dir /mnt/scratch-artemis/giuseppe/worklog-hf/export
+HF_TOKEN=hf_… python scripts/export_hf.py upload \
+    --out /mnt/scratch-artemis/giuseppe/worklog-hf/export --repo <user>/<dataset>
+# optional: --dry-run, --private, --follow-links
+
+# on the destination server: restore an uncompressed tree for the worklog
+python scripts/export_hf.py download --repo <user>/<dataset> --dest <dir>
+```
+
+The mirror is `data/<campaign>/logs/.../<log>.json.gz` plus `manifest.json`
+(sha256 per file, trim policy, skipped links) and a generated `README.md`
+dataset card. Upload commits once per campaign folder, so a failed upload
+resumes over what already landed. `download` verifies every file against the
+manifest and restores `<dest>/<root name>/<campaign>/logs/...` — point the
+destination `worklog.yaml`'s `roots` at `<dest>/<root name>`. Upload and
+download need `huggingface_hub` (`uv pip install huggingface_hub`); `export`
+and `verify` use only the standard library.
+
 ## Development
 
 ```bash
