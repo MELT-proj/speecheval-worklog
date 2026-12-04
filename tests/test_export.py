@@ -176,3 +176,14 @@ def test_re_export_drops_mirrors_of_deleted_logs(tmp_path):
     assert not stale.exists()
     assert [entry["path"] for entry in manifest["files"]] == ["c/logs/m/b/s/keep.json"]
     assert keep.exists()
+
+
+def test_ignored_path_patterns_are_applied_inside_campaigns(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/keep.json", _log())
+    packed = root / "c" / "packs" / "make-pack.json"
+    packed.parent.mkdir(parents=True)
+    packed.write_text(json.dumps({"not": "a log"}))
+    out = tmp_path / "out"
+    manifest = export.export_tree(root, out, include=["*"], ignore=["**/packs/**"], jobs=1)
+    assert [entry["path"] for entry in manifest["files"]] == ["c/logs/m/b/s/keep.json"]

@@ -31,6 +31,8 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .scanner import ignored_path
+
 FORMAT_VERSION = 1
 DROP_SAMPLE_KEYS = ("events", "events_data", "attachments", "history")
 DEFAULT_ERROR_CHARS = 2000
@@ -144,6 +146,8 @@ def export_tree(
             skipped_links.append(campaign.name)
             continue
         for path in sorted(campaign.rglob("*.json")):
+            if ignored_path(path, tuple(ignore)):
+                continue
             sources.append((path, path.relative_to(root).as_posix()))
     tasks = [(str(path), str(out), rel, error_chars) for path, rel in sources]
     if jobs > 1 and len(tasks) > 1:

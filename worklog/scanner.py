@@ -217,7 +217,7 @@ def scan_run(path: Path) -> ScannedRun | None:
     )
 
 
-def _ignored(path: Path, patterns: tuple[str, ...]) -> bool:
+def ignored_path(path: Path, patterns: tuple[str, ...]) -> bool:
     for pattern in patterns:
         bare = pattern.removeprefix("**/").removesuffix("/**")
         if any(fnmatch.fnmatch(part, bare) for part in path.parts):
@@ -237,7 +237,7 @@ def iter_log_paths(config: Config) -> Iterator[Path]:
             if not any(fnmatch.fnmatch(campaign_dir.name, pattern) for pattern in config.include):
                 continue
             for path in sorted(campaign_dir.rglob("*.json")):
-                if _ignored(path, config.ignore) or path in seen:
+                if ignored_path(path, config.ignore) or path in seen:
                     continue
                 seen.add(path)
                 yield path
