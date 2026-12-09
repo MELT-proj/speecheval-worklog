@@ -75,6 +75,11 @@ trends:
   default_metrics:
     st: metricx
   lineages:
+    # The anneal families share steps (56000, 57000, 61000, …) but are different
+    # models (SpeechBlocks-Synth present vs absent), so they must never pool;
+    # first match wins, so they go before the generic ^fondue catch-all.
+    - {id: melt/fondue-anneal-synth, name: "MELT/Fondue anneal · synth", match: "^fondue-anneal-synth"}
+    - {id: melt/fondue-anneal-nosynth, name: "MELT/Fondue anneal · no-synth", match: "^fondue-anneal-nosynth"}
     - {id: melt/fondue, name: MELT/Fondue, match: "^fondue"}
     - {id: smurf/16n, name: "SMURF · 16n", match: "^eurollm-speech-16n"}
     - {id: smurf/batch, name: "SMURF · batch", match: '^step-\d+$'}

@@ -241,3 +241,30 @@ def test_trends_ignores_test_benchmarks(cfg):
     assert build_trends(cfg, [dev])["panels"]
     assert build_trends(cfg, [test_only])["panels"] == []
     assert build_trends(cfg, [test_only])["checkpoints"] == []
+
+
+def test_the_anneal_families_are_separate_lines(cfg):
+    # Same step, same slice, two different models: with one shared lineage the
+    # fold keeps a single record per key and one family silently wins the cell.
+    for model, expected in (
+        ("fondue-anneal-synth-step-61000", "melt/fondue-anneal-synth"),
+        ("fondue-anneal-nosynth-step-61000", "melt/fondue-anneal-nosynth"),
+        ("fondue-step-55167", "melt/fondue"),
+    ):
+        assert cfg.lineage_for(model).id == expected
+
+    runs = [
+        run(model="fondue-anneal-synth-step-61000", provider="melt/fondue-anneal-synth-step-61000",
+            benchmark="covost2-dev", slice="st-covost2-de_en", metrics={"corpus_bleu": 20.0}),
+        run(model="fondue-anneal-nosynth-step-61000", provider="melt/fondue-anneal-nosynth-step-61000",
+            benchmark="covost2-dev", slice="st-covost2-de_en", metrics={"corpus_bleu": 30.0}),
+    ]  # fmt: skip
+    points = [
+        point
+        for panel in build_trends(cfg, runs)["panels"]
+        for point in panel["points"]
+    ]
+    assert {(point["lineage"], point["step"], point["values"]["corpus_bleu"]) for point in points} == {
+        ("melt/fondue-anneal-synth", 61000, 20.0),
+        ("melt/fondue-anneal-nosynth", 61000, 30.0),
+    }
