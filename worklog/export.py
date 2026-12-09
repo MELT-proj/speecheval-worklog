@@ -200,7 +200,12 @@ def write_manifest(out: Path, manifest: dict) -> None:
 
 
 def write_readme(out: Path, manifest: dict) -> None:
-    """Generate the dataset card that explains what this mirror is."""
+    """Write the dataset card that explains what this mirror is."""
+    (Path(out) / _README).write_text(render_readme(manifest))
+
+
+def render_readme(manifest: dict) -> str:
+    """The dataset card for *manifest*: what was trimmed and what it covers."""
     counts = manifest["counts"]
     ratio = counts["bytes"] / counts["raw_bytes"] if counts["raw_bytes"] else 0.0
     card = f"""# SpeechEval worklog logs (trimmed)
@@ -230,7 +235,7 @@ The restored tree is `<dir>/<root name>/<campaign>/logs/...`; point the
 worklog's `roots` at `<dir>/<root name>` (or set `WORKLOG_CACHE` elsewhere and
 warm the cache once).
 """
-    (Path(out) / _README).write_text(card)
+    return card
 
 
 def verify_export(out: Path) -> list[str]:
@@ -248,6 +253,48 @@ def verify_export(out: Path) -> list[str]:
         elif sha256_file(target) != entry["sha256"]:
             problems.append(f"corrupt: {entry['gz']}")
     return problems
+
+
+def _remote_manifest(hub: object, repo_id: str, token: str | None) -> dict | None:
+    """The manifest already in the dataset repo, or ``None`` for an empty repo."""
+    try:
+        from huggingface_hub.utils import EntryNotFoundError
+    except ImportError:  # the injected hub in tests raises FileNotFoundError
+        EntryNotFoundError = FileNotFoundError
+    try:
+        path = hub.hf_hub_download(repo_id=repo_id, filename=_MANIFEST, repo_type="dataset", token=token)
+    except (EntryNotFoundError, FileNotFoundError):
+        return None
+    return json.loads(Path(path).read_text())
+
+
+def merge_manifests(remote: dict, local: dict) -> dict:
+    """Union of two manifests by log path; the new export wins a path it lists.
+
+    A repo accumulates uploads, so the root manifest must describe all of them:
+    replacing it with a partial export's manifest makes ``download`` silently
+    skip every file the new manifest does not mention. Policy fields (trim rules,
+    include globs) come from the newer manifest; the source root must match.
+    Raises:
+        ValueError: When the manifests came from different source roots; paths
+            are root-relative, so merging them would restore into the wrong tree.
+    """
+    if remote.get("root") != local.get("root"):
+        raise ValueError(
+            f"manifest roots differ ({remote.get('root')!r} vs {local.get('root')!r}); "
+            "refusing to merge, pass --replace-manifest to overwrite"
+        )
+    by_path = {entry["path"]: entry for entry in remote.get("files", [])}
+    by_path.update({entry["path"]: entry for entry in local.get("files", [])})
+    files = [by_path[path] for path in sorted(by_path)]
+    merged = dict(local)
+    merged["files"] = files
+    merged["counts"] = {
+        "files": len(files),
+        "bytes": sum(entry["bytes"] for entry in files),
+        "raw_bytes": sum(entry["raw_bytes"] for entry in files),
+    }
+    return merged
 
 
 def _hub() -> object:
@@ -269,9 +316,13 @@ def upload_export(
     token: str | None = None,
     private: bool = False,
     hub: object | None = None,
+    replace_manifest: bool = False,
 ) -> None:
     """Upload the mirror to a dataset repo, one commit per campaign folder.
 
+    The root manifest and card are merged with what the repo already holds
+    (union by log path), so uploading a partial export never hides the files
+    already there from ``download``. *replace_manifest* overwrites them instead.
     The manifest is uploaded first and the data folders one commit each, so a
     failed upload resumes over the campaigns that already landed.
     """
@@ -281,17 +332,35 @@ def upload_export(
         raise SystemExit(f"no manifest at {manifest}; run `export` first")
     hub = hub or _hub()
     hub.create_repo(repo_id, repo_type="dataset", exist_ok=True, token=token, private=private)
-    for name in (_MANIFEST, _README):
-        path = out / name
-        if path.exists():
-            hub.upload_file(
-                path_or_fileobj=str(path),
-                path_in_repo=name,
-                repo_id=repo_id,
-                repo_type="dataset",
-                token=token,
-                commit_message=f"worklog export: {name}",
-            )
+    uploads = {_MANIFEST: out / _MANIFEST, _README: out / _README}
+    temporary: list[Path] = []
+    if not replace_manifest:
+        remote = _remote_manifest(hub, repo_id, token)
+        if remote is not None:
+            try:
+                merged = merge_manifests(remote, json.loads(manifest.read_text()))
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
+            merged_path = out / f".{_MANIFEST}.upload"
+            merged_path.write_text(json.dumps(merged, indent=2) + "\n")
+            card_path = out / f".{_README}.upload"
+            card_path.write_text(render_readme(merged))
+            uploads = {_MANIFEST: merged_path, _README: card_path}
+            temporary = [merged_path, card_path]
+    try:
+        for name, path in uploads.items():
+            if path.exists():
+                hub.upload_file(
+                    path_or_fileobj=str(path),
+                    path_in_repo=name,
+                    repo_id=repo_id,
+                    repo_type="dataset",
+                    token=token,
+                    commit_message=f"worklog export: {name}",
+                )
+    finally:
+        for path in temporary:
+            path.unlink(missing_ok=True)
     for campaign in sorted((out / "data").iterdir()):
         if campaign.is_dir():
             hub.upload_folder(

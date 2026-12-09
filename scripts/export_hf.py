@@ -101,7 +101,9 @@ def _upload(args: argparse.Namespace) -> int:
             print(f"  data/{campaign}")
         return 0
     token = _token(args)
-    export.upload_export(out, args.repo, token=token, private=args.private)
+    export.upload_export(
+        out, args.repo, token=token, private=args.private, replace_manifest=args.replace_manifest
+    )
     print(f"uploaded {args.repo}")
     return 0
 
@@ -138,6 +140,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", required=True, help="USER/NAME")
     p.add_argument("--token-env", default="HF_TOKEN")
     p.add_argument("--private", action="store_true")
+    p.add_argument(
+        "--replace-manifest",
+        action="store_true",
+        help="overwrite the repo's manifest/card instead of merging them (drops files from restore)",
+    )
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=_upload)
 

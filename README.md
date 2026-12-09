@@ -179,8 +179,11 @@ python scripts/export_hf.py download --repo <user>/<dataset> --dest <dir>
 
 The mirror is `data/<campaign>/logs/.../<log>.json.gz` plus `manifest.json`
 (sha256 per file, trim policy, skipped links) and a generated `README.md`
-dataset card. Upload commits once per campaign folder, so a failed upload
-resumes over what already landed. `download` verifies every file against the
+dataset card. Upload **merges** the root manifest and card with what the repo
+already holds (union by log path), so uploading a partial export never hides
+earlier files from `download`; `--replace-manifest` overwrites them instead
+(only for a full re-upload). Upload commits once per campaign folder, so a
+failed upload resumes over what already landed. `download` verifies every file against the
 manifest and restores `<dest>/<root name>/<campaign>/logs/...` — point the
 destination `worklog.yaml`'s `roots` at `<dest>/<root name>`. Upload and
 download need `huggingface_hub` (`uv pip install huggingface_hub`); `export`

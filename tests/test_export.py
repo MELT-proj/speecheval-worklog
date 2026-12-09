@@ -6,6 +6,8 @@ import gzip
 import json
 from pathlib import Path
 
+import pytest
+
 from worklog import export
 
 
@@ -96,15 +98,23 @@ def test_verify_reports_a_corrupted_file(tmp_path):
 class FakeHub:
     """Records the calls the upload/download layer makes; no network."""
 
-    def __init__(self, snapshot=None):
+    def __init__(self, snapshot=None, remote_manifest=None):
         self.snapshot = snapshot
+        self.remote_manifest = remote_manifest
         self.calls = []
 
     def create_repo(self, repo_id, **kwargs):
         self.calls.append(("create_repo", repo_id, kwargs))
 
+    def hf_hub_download(self, repo_id, filename, **kwargs):
+        if self.remote_manifest is None:
+            raise FileNotFoundError(filename)
+        self.calls.append(("hf_hub_download", filename, kwargs))
+        return str(self.remote_manifest)
+
     def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
-        self.calls.append(("upload_file", path_in_repo, kwargs))
+        content = Path(path_or_fileobj).read_text()
+        self.calls.append(("upload_file", path_in_repo, kwargs, content))
 
     def upload_folder(self, folder_path, path_in_repo, **kwargs):
         self.calls.append(("upload_folder", path_in_repo, kwargs))
@@ -187,3 +197,64 @@ def test_ignored_path_patterns_are_applied_inside_campaigns(tmp_path):
     out = tmp_path / "out"
     manifest = export.export_tree(root, out, include=["*"], ignore=["**/packs/**"], jobs=1)
     assert [entry["path"] for entry in manifest["files"]] == ["c/logs/m/b/s/keep.json"]
+
+
+def _remote_manifest(tmp_path, root, entries):
+    path = tmp_path / "remote-manifest.json"
+    files = [
+        {"path": rel, "gz": f"data/{rel}.gz", "sha256": "x" * 64, "bytes": 10, "raw_bytes": 100}
+        for rel in entries
+    ]
+    path.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "created": "2026-12-01T00:00:00Z",
+                "root": str(root),
+                "include": ["*"],
+                "dropped_sample_keys": list(export.DROP_SAMPLE_KEYS),
+                "error_chars": 2000,
+                "files": files,
+                "counts": {"files": len(files), "bytes": 10 * len(files), "raw_bytes": 100 * len(files)},
+            }
+        )
+    )
+    return path
+
+
+def test_upload_merges_the_remote_manifest_instead_of_replacing_it(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "new", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    remote = _remote_manifest(tmp_path, root, ["old/logs/m/b/s/old.json"])
+    hub = FakeHub(remote_manifest=remote)
+
+    export.upload_export(out, "user/name", token="hf_x", hub=hub)
+
+    uploaded = next(call for call in hub.calls if call[0] == "upload_file" and call[1] == "manifest.json")
+    manifest = json.loads(uploaded[3])
+    assert [entry["path"] for entry in manifest["files"]] == [
+        "new/logs/m/b/s/a.json",
+        "old/logs/m/b/s/old.json",
+    ]
+    assert manifest["counts"]["files"] == 2
+    card = next(call for call in hub.calls if call[0] == "upload_file" and call[1] == "README.md")[3]
+    assert "files: 2" in card
+    assert not (out / ".manifest-upload.json").exists()
+
+
+def test_upload_refuses_to_merge_a_different_source_root(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    remote = _remote_manifest(tmp_path, tmp_path / "elsewhere", ["c/logs/m/b/s/a.json"])
+    hub = FakeHub(remote_manifest=remote)
+
+    with pytest.raises(SystemExit, match="replace-manifest"):
+        export.upload_export(out, "user/name", token="hf_x", hub=hub)
+
+    export.upload_export(out, "user/name", token="hf_x", hub=hub, replace_manifest=True)
+    uploaded = next(call for call in hub.calls if call[0] == "upload_file" and call[1] == "manifest.json")
+    assert [entry["path"] for entry in json.loads(uploaded[3])["files"]] == ["c/logs/m/b/s/a.json"]
