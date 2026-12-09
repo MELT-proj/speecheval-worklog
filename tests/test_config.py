@@ -102,6 +102,7 @@ def test_seeded_test_ids():
         "covost2-test",
         "covost2-enx-test",
         "europarl-st-test",
+        "falar-test",
         "mls-test",
         "fleurs24-asr-test",
         "mcif-chunked-asr",
@@ -111,6 +112,22 @@ def test_seeded_test_ids():
     }
     polyspeech = next(family for family in cfg.families if family.name == "PolySpeech")
     assert polyspeech.test_benchmarks == ()
+
+
+def test_test_only_families_have_columns_not_feed_only_ids():
+    cfg = load_config()
+    for name, benchmark in (
+        ("FALAR", "falar-test"),
+        ("MLS", "mls-test"),
+        ("FLEURS ASR", "fleurs24-asr-test"),
+        ("MCIF ASR", "mcif-chunked-asr"),
+        ("MCIF ST", "mcif-chunked-st"),
+    ):
+        family = next(family for family in cfg.families if family.name == name)
+        assert family.benchmarks == ()
+        assert family.test_benchmarks == (benchmark,)
+        assert benchmark not in cfg.columnless_test_benchmarks
+    assert cfg.columnless_test_benchmarks == {"mcif-sfp", "air-bench-chat-speech"}
 
 
 def test_a_benchmark_cannot_be_validation_and_test(tmp_path):
