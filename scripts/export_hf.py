@@ -44,9 +44,10 @@ def _export(args: argparse.Namespace) -> int:
     ignore = args.ignore or list(load_config().ignore)
     total = 0
     for root in roots:
-        out = Path(args.out)
-        if len(roots) > 1:
-            out = out / root.name
+        try:
+            out = export.mirror_dir(Path(args.out), root, roots)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         print(f"exporting {root} (include {', '.join(include)}) -> {out}")
         manifest = export.export_tree(
             root,
@@ -111,7 +112,7 @@ def _upload(args: argparse.Namespace) -> int:
 def _download(args: argparse.Namespace) -> int:
     token = _token(args)
     manifest = export.download_export(args.repo, Path(args.dest), token=token)
-    root = Path(args.dest) / Path(manifest["root"]).name
+    root = export.restore_base(manifest, Path(args.dest))
     print(f"restored {manifest['counts']['files']:,} logs under {root}")
     print(f"point worklog.yaml roots at: {root}")
     return 0

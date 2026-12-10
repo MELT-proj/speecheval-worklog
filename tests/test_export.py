@@ -134,7 +134,11 @@ def test_upload_creates_the_dataset_and_commits_once_per_campaign(tmp_path):
 
     export.upload_export(out, "user/name", token="hf_x", hub=hub)
 
-    assert ("create_repo", "user/name", {"repo_type": "dataset", "exist_ok": True, "token": "hf_x", "private": False}) in hub.calls
+    assert (
+        "create_repo",
+        "user/name",
+        {"repo_type": "dataset", "exist_ok": True, "token": "hf_x", "private": False},
+    ) in hub.calls
     uploaded = [call[1] for call in hub.calls if call[0] != "create_repo"]
     assert uploaded[0] == "manifest.json"
     assert "README.md" in uploaded
@@ -202,8 +206,7 @@ def test_ignored_path_patterns_are_applied_inside_campaigns(tmp_path):
 def _remote_manifest(tmp_path, root, entries):
     path = tmp_path / "remote-manifest.json"
     files = [
-        {"path": rel, "gz": f"data/{rel}.gz", "sha256": "x" * 64, "bytes": 10, "raw_bytes": 100}
-        for rel in entries
+        {"path": rel, "gz": f"data/{rel}.gz", "sha256": "x" * 64, "bytes": 10, "raw_bytes": 100} for rel in entries
     ]
     path.write_text(
         json.dumps(
@@ -258,3 +261,82 @@ def test_upload_refuses_to_merge_a_different_source_root(tmp_path):
     export.upload_export(out, "user/name", token="hf_x", hub=hub, replace_manifest=True)
     uploaded = next(call for call in hub.calls if call[0] == "upload_file" and call[1] == "manifest.json")
     assert [entry["path"] for entry in json.loads(uploaded[3])["files"]] == ["c/logs/m/b/s/a.json"]
+
+
+def _manifest(root, entries, *, created="2026-12-01T00:00:00Z"):
+    files = [
+        {"path": rel, "gz": f"data/{rel}.gz", "sha256": "x" * 64, "bytes": 10, "raw_bytes": 100} for rel in entries
+    ]
+    return {
+        "format": 1,
+        "created": created,
+        "root": str(root),
+        "include": ["*"],
+        "dropped_sample_keys": list(export.DROP_SAMPLE_KEYS),
+        "error_chars": 2000,
+        "files": files,
+        "counts": {"files": len(files), "bytes": 10 * len(files), "raw_bytes": 100 * len(files)},
+    }
+
+
+def test_merge_accepts_roots_that_restore_to_the_same_tree(tmp_path):
+    remote = _manifest(tmp_path / "giuseppe" / "eval-runs", ["old/logs/m/b/s/o.json"])
+    local = _manifest(tmp_path / "sonal" / "eval-runs", ["new/logs/m/b/s/a.json"])
+
+    merged = export.merge_manifests(remote, local)
+
+    assert [e["path"] for e in merged["files"]] == [
+        "new/logs/m/b/s/a.json",
+        "old/logs/m/b/s/o.json",
+    ]
+    assert merged["counts"] == {"files": 2, "bytes": 20, "raw_bytes": 200}
+    assert merged["roots"] == sorted({remote["root"], local["root"]})
+
+
+def test_merge_warns_when_a_campaign_exists_in_both_roots(tmp_path, capsys):
+    remote = _manifest(tmp_path / "a" / "eval-runs", ["c/logs/m/b/s/old.json"])
+    local = _manifest(tmp_path / "b" / "eval-runs", ["c/logs/m/b/s/new.json"])
+
+    merged = export.merge_manifests(remote, local)
+
+    # union by path: distinct logs from both trees survive, identical paths take the newer
+    assert [e["path"] for e in merged["files"]] == [
+        "c/logs/m/b/s/new.json",
+        "c/logs/m/b/s/old.json",
+    ]
+    assert "exist in both roots" in capsys.readouterr().err
+
+
+def test_restore_base_refuses_a_manifest_spanning_several_trees(tmp_path):
+    assert export.restore_base({"root": "/x/eval-runs"}, tmp_path) == tmp_path / "eval-runs"
+    with pytest.raises(SystemExit, match="several restore trees"):
+        export.restore_base({"root": "/x/eval-runs", "roots": ["/x/eval-runs", "/y/other"]}, tmp_path)
+
+
+def test_mirror_dir_refuses_roots_that_share_a_basename(tmp_path):
+    a = tmp_path / "a" / "eval-runs"
+    b = tmp_path / "b" / "eval-runs"
+    out = tmp_path / "out"
+    assert export.mirror_dir(out, a, [a]) == out
+    assert export.mirror_dir(out, a, [a, tmp_path / "b" / "other"]) == out / "eval-runs"
+    with pytest.raises(ValueError, match="share a basename"):
+        export.mirror_dir(out, a, [a, b])
+
+
+def test_upload_merges_a_second_root_that_restores_to_the_same_name(tmp_path):
+    local_root = tmp_path / "sonal" / "eval-runs"
+    _write_log(local_root, "new", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(local_root, out, include=["*"], jobs=1)
+    remote_root = tmp_path / "giuseppe" / "eval-runs"
+    remote = _remote_manifest(tmp_path, remote_root, ["old/logs/m/b/s/old.json"])
+    hub = FakeHub(remote_manifest=remote)
+
+    export.upload_export(out, "user/name", token="hf_x", hub=hub)
+
+    uploaded = next(c for c in hub.calls if c[0] == "upload_file" and c[1] == "manifest.json")
+    manifest = json.loads(uploaded[3])
+    assert manifest["counts"]["files"] == 2
+    assert manifest["roots"] == sorted({str(remote_root), str(local_root)})
+    card = next(c for c in hub.calls if c[0] == "upload_file" and c[1] == "README.md")[3]
+    assert str(remote_root) in card and str(local_root) in card
