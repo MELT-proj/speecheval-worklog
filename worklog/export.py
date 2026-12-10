@@ -373,18 +373,40 @@ def upload_export(
             )
 
 
+def _payload_matches(target: Path, payload: Path) -> bool:
+    """True when *target* already holds exactly the bytes in *payload*.
+
+    Streams both files in chunks and compares them, so the answer comes from
+    the dataset itself; there is no local state to trust.
+    """
+    try:
+        target.stat()
+    except OSError:
+        return False
+    with gzip.open(payload, "rb") as source, target.open("rb") as current:
+        while True:
+            chunk = source.read(1 << 20)
+            if current.read(len(chunk)) != chunk:
+                return False
+            if not chunk:
+                return True
+
+
 def download_export(
     repo_id: str,
     dest: Path,
     *,
     token: str | None = None,
     hub: object | None = None,
+    stats: dict | None = None,
 ) -> dict:
     """Download the dataset, verify it and restore an uncompressed mirror.
 
     Restores to ``<dest>/<root name>/<campaign>/logs/...`` — the layout the
-    worklog expects — and copies the manifest and card next to it. Returns the
-    manifest.
+    worklog expects — and copies the manifest and card next to it. A log whose
+    restored copy already equals the dataset payload is left untouched, so its
+    mtime stays put and the worklog's incremental rescan skips it. Returns the
+    manifest; when *stats* is given it receives ``restored``/``reused`` counts.
     """
     hub = hub or _hub()
     snapshot = Path(hub.snapshot_download(repo_id, repo_type="dataset", token=token))
@@ -393,14 +415,22 @@ def download_export(
         raise SystemExit("download failed verification: " + "; ".join(problems[:5]))
     manifest = json.loads((snapshot / _MANIFEST).read_text())
     dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
     base = dest / Path(manifest["root"]).name
+    restored = reused = 0
     for entry in manifest["files"]:
         target = base / entry["path"]
+        if _payload_matches(target, snapshot / entry["gz"]):
+            reused += 1
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(snapshot / entry["gz"], "rb") as source:
             target.write_bytes(source.read())
+        restored += 1
     for name in (_MANIFEST, _README):
         source = snapshot / name
         if source.exists():
             (dest / name).write_text(source.read_text())
+    if stats is not None:
+        stats.update(restored=restored, reused=reused)
     return manifest

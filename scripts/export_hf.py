@@ -110,9 +110,13 @@ def _upload(args: argparse.Namespace) -> int:
 
 def _download(args: argparse.Namespace) -> int:
     token = _token(args)
-    manifest = export.download_export(args.repo, Path(args.dest), token=token)
+    stats: dict = {}
+    manifest = export.download_export(args.repo, Path(args.dest), token=token, stats=stats)
     root = Path(args.dest) / Path(manifest["root"]).name
-    print(f"restored {manifest['counts']['files']:,} logs under {root}")
+    print(
+        f"restored {manifest['counts']['files']:,} logs under {root} "
+        f"({stats['restored']:,} written, {stats['reused']:,} unchanged)"
+    )
     print(f"point worklog.yaml roots at: {root}")
     return 0
 
