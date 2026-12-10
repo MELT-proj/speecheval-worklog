@@ -39,16 +39,22 @@ families:
   # that runs them; the en-only baselines skip them.
   - {name: Europarl other pairs, task: st, benchmarks: [europarl-st-dev], test_benchmarks: [europarl-st-test]}
   - {name: PolySpeech, task: audio_mcq, benchmarks: [polyspeech-100-pa_qt-200]}
+  # Test-only families: `benchmarks: []` because no validation campaign ran
+  # these, so the column exists on /test and nowhere else.
+  - {name: FALAR, task: asr, benchmarks: [], test_benchmarks: [falar-test]}
+  - {name: MLS, task: asr, benchmarks: [], test_benchmarks: [mls-test]}
+  - {name: FLEURS ASR, task: asr, benchmarks: [], test_benchmarks: [fleurs24-asr-test]}
+  - {name: MCIF ASR, task: asr, benchmarks: [], test_benchmarks: [mcif-chunked-asr]}
+  - {name: MCIF ST, task: st, benchmarks: [], test_benchmarks: [mcif-chunked-st]}
 
 # Test-side benchmarks that have no validation column at all: they appear in
 # the test page's feed and inspector, never in the matrix and never on Results.
 # Ids are the `speechval-test` suite's benchmark names (melt-eval
-# configs/eval/suites/speechval-test.yaml).
+# configs/eval/suites/speechval-test.yaml). Listing an id here *and* in a
+# family's `test_benchmarks` keeps it feed-only, so move ids out of this list
+# when giving them a column. `mcif-sfp` and `air-bench-chat-speech` are
+# audio_chat with no headline metric, so they stay feed-only on purpose.
 test_benchmarks:
-  - mls-test
-  - fleurs24-asr-test
-  - mcif-chunked-asr
-  - mcif-chunked-st
   - mcif-sfp
   - air-bench-chat-speech
 
