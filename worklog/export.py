@@ -26,6 +26,7 @@ import gzip
 import hashlib
 import io
 import json
+import sys
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
@@ -119,6 +120,25 @@ def _export_one(task: tuple[str, str, str, int | None]) -> dict | None:
     }
 
 
+def mirror_dir(out: Path, root: Path, roots: list[Path]) -> Path:
+    """Where one root's mirror goes under *out*.
+
+    Several roots each get a subdirectory named after the root, keeping their
+    manifests separate. Two roots with the same basename (two ``eval-runs``
+    trees) would collide silently, so that is refused: export one at a time and
+    let ``upload_export`` merge the manifests instead.
+    """
+    if len(roots) < 2:
+        return Path(out)
+    names = [r.name for r in roots]
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"roots share a basename {sorted(names)}; their mirrors would collide -- "
+            "export one root per run and let upload merge the manifests"
+        )
+    return Path(out) / root.name
+
+
 def export_tree(
     root: Path,
     out: Path,
@@ -208,6 +228,7 @@ def render_readme(manifest: dict) -> str:
     """The dataset card for *manifest*: what was trimmed and what it covers."""
     counts = manifest["counts"]
     ratio = counts["bytes"] / counts["raw_bytes"] if counts["raw_bytes"] else 0.0
+    roots = "\n".join(f"- source root: `{r}`" for r in manifest.get("roots") or [manifest["root"]])
     card = f"""# SpeechEval worklog logs (trimmed)
 
 A mirror of inspect evaluation logs shaped for the SpeechEval worklog
@@ -217,7 +238,7 @@ per-sample event stream, attachments and agent history are dropped
 ({", ".join(manifest["dropped_sample_keys"])}). Per-sample error text is
 {"kept whole" if manifest["error_chars"] is None else f"capped at {manifest['error_chars']} characters"}.
 
-- source root: `{manifest["root"]}`
+{roots}
 - campaign globs: `{", ".join(manifest["include"])}`
 - files: {counts["files"]:,}
 - size: {counts["bytes"] / 1e9:.2f} GB gzipped (from {counts["raw_bytes"] / 1e9:.1f} GB raw, {ratio:.0%})
@@ -274,14 +295,17 @@ def merge_manifests(remote: dict, local: dict) -> dict:
     A repo accumulates uploads, so the root manifest must describe all of them:
     replacing it with a partial export's manifest makes ``download`` silently
     skip every file the new manifest does not mention. Policy fields (trim rules,
-    include globs) come from the newer manifest; the source root must match.
+    include globs) come from the newer manifest; the two roots must restore to the
+    same directory (same basename), because entry paths are root-relative. The
+    real origins are kept in ``roots``.
     Raises:
-        ValueError: When the manifests came from different source roots; paths
-            are root-relative, so merging them would restore into the wrong tree.
+        ValueError: When the roots restore to different directories.
     """
-    if remote.get("root") != local.get("root"):
+    remote_base = Path(remote.get("root") or "").name
+    local_base = Path(local.get("root") or "").name
+    if remote_base != local_base:
         raise ValueError(
-            f"manifest roots differ ({remote.get('root')!r} vs {local.get('root')!r}); "
+            f"manifest roots restore to different trees ({remote_base!r} vs {local_base!r}); "
             "refusing to merge, pass --replace-manifest to overwrite"
         )
     by_path = {entry["path"]: entry for entry in remote.get("files", [])}
@@ -294,6 +318,16 @@ def merge_manifests(remote: dict, local: dict) -> dict:
         "bytes": sum(entry["bytes"] for entry in files),
         "raw_bytes": sum(entry["raw_bytes"] for entry in files),
     }
+    merged["roots"] = sorted({remote["root"], local["root"]})
+    shared = {entry["path"].split("/", 1)[0] for entry in remote.get("files", [])} & {
+        entry["path"].split("/", 1)[0] for entry in local.get("files", [])
+    }
+    if shared:
+        print(
+            f"warning: {len(shared)} campaign(s) exist in both roots and take the newer "
+            f"files: {', '.join(sorted(shared)[:5])}",
+            file=sys.stderr,
+        )
     return merged
 
 
@@ -373,6 +407,19 @@ def upload_export(
             )
 
 
+def restore_base(manifest: dict, dest: Path) -> Path:
+    """The single local directory a manifest restores into.
+
+    Entry paths are relative to the source root, and the restore mirrors that
+    root's *name* (``<dest>/eval-runs/...``). A merged manifest may carry several
+    roots, so they must all name the same directory.
+    """
+    bases = {Path(r).name for r in manifest.get("roots") or [manifest["root"]]}
+    if len(bases) != 1:
+        raise SystemExit(f"manifest spans several restore trees: {sorted(bases)}")
+    return Path(dest) / bases.pop()
+
+
 def download_export(
     repo_id: str,
     dest: Path,
@@ -393,7 +440,7 @@ def download_export(
         raise SystemExit("download failed verification: " + "; ".join(problems[:5]))
     manifest = json.loads((snapshot / _MANIFEST).read_text())
     dest = Path(dest)
-    base = dest / Path(manifest["root"]).name
+    base = restore_base(manifest, dest)
     for entry in manifest["files"]:
         target = base / entry["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
