@@ -100,15 +100,22 @@ def test_seeded_test_ids():
         "fleurs24-st-xen-test",
         "fleurs24-st-enx-test",
         "covost2-test",
+        "covost2-xen-test",
         "covost2-enx-test",
         "europarl-st-test",
+        "europarl-st-xen-test",
+        "europarl-st-enx-test",
+        "europarl-st-multilingual-test",
         "falar-test",
         "mls-test",
         "fleurs24-asr-test",
         "mcif-chunked-asr",
+        "mcif-asr",
         "mcif-chunked-st",
+        "mcif-st",
         "mcif-sfp",
         "air-bench-chat-speech",
+        "voicebench-programmatic",
     }
     polyspeech = next(family for family in cfg.families if family.name == "PolySpeech")
     assert polyspeech.test_benchmarks == ()
@@ -116,18 +123,22 @@ def test_seeded_test_ids():
 
 def test_test_only_families_have_columns_not_feed_only_ids():
     cfg = load_config()
-    for name, benchmark in (
-        ("FALAR", "falar-test"),
-        ("MLS", "mls-test"),
-        ("FLEURS ASR", "fleurs24-asr-test"),
-        ("MCIF ASR", "mcif-chunked-asr"),
-        ("MCIF ST", "mcif-chunked-st"),
+    for name, benchmarks in (
+        ("FALAR", ("falar-test",)),
+        ("MLS", ("mls-test",)),
+        ("FLEURS ASR", ("fleurs24-asr-test",)),
+        ("MCIF ASR", ("mcif-chunked-asr", "mcif-asr")),
+        ("MCIF ST", ("mcif-chunked-st", "mcif-st")),
     ):
         family = next(family for family in cfg.families if family.name == name)
         assert family.benchmarks == ()
-        assert family.test_benchmarks == (benchmark,)
-        assert benchmark not in cfg.columnless_test_benchmarks
-    assert cfg.columnless_test_benchmarks == {"mcif-sfp", "air-bench-chat-speech"}
+        assert family.test_benchmarks == benchmarks
+        assert not set(benchmarks) & cfg.columnless_test_benchmarks
+    assert cfg.columnless_test_benchmarks == {
+        "mcif-sfp",
+        "air-bench-chat-speech",
+        "voicebench-programmatic",
+    }
 
 
 def test_a_benchmark_cannot_be_validation_and_test(tmp_path):
