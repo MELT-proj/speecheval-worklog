@@ -42,6 +42,35 @@ window.Worklog = window.Worklog || {};
     return axis.mode === "benchmark" ? variantLabel(axis.values, value) : value;
   }
 
+  function hexToRgb(hex) {
+    let body = String(hex).replace("#", "");
+    if (body.length === 3) {
+      body = body
+        .split("")
+        .map((ch) => ch + ch)
+        .join("");
+    }
+    return [0, 2, 4].map((index) => parseInt(body.slice(index, index + 2), 16));
+  }
+
+  /* Mirror visualMap's linear interpolation so the label knows its cell colour. */
+  function colorAt(stops, value, min, max) {
+    if (stops.length === 1) return stops[0];
+    const clamped = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+    const scaled = clamped * (stops.length - 1);
+    const index = Math.min(Math.floor(scaled), stops.length - 2);
+    const fraction = scaled - index;
+    const low = stops[index];
+    const high = stops[index + 1];
+    return low.map((channel, i) => Math.round(channel + (high[i] - channel) * fraction));
+  }
+
+  function heatLabelColor(stops, value, min, max) {
+    const [r, g, b] = colorAt(stops, value, min, max);
+    const brightness = 0.299 * r + 0.587 * g + 0.114 * b;
+    return brightness < 150 ? "#ffffff" : "#071014";
+  }
+
   function renderTabs(families, active) {
     const bar = document.getElementById("heatmap-tabs");
     if (!bar) return;
@@ -58,8 +87,8 @@ window.Worklog = window.Worklog || {};
     }
   }
 
-  function selectedMetric(snapshot, state, task) {
-    return (state.metric && state.metric[task]) || snapshot.matrix[task].metric;
+  function selectedMetric(snapshot, state, task, family) {
+    return W.metricFor(snapshot, state, task, family);
   }
 
   function showPlaceholder(el, hint, message) {
@@ -89,7 +118,7 @@ window.Worklog = window.Worklog || {};
       showPlaceholder(el, hint, "No heatmap data for the current filters.");
       return;
     }
-    const metric = selectedMetric(snapshot, state, task);
+    const metric = selectedMetric(snapshot, state, task, family);
     const rule = (snapshot.matrix[task].metrics || []).find((item) => item.name === metric) || {
       name: metric,
       label: metric,
@@ -104,7 +133,9 @@ window.Worklog = window.Worklog || {};
     const axis = W.axisFor(rows);
     const commonOn = !!(state.common && state.common[task]);
     if (commonOn) {
-      const common = W.commonColumns(snapshot, state, task, metric);
+      const common = W.commonColumns(snapshot, state, task, (name) =>
+        W.metricFor(snapshot, state, task, name)
+      );
       const entry = common.get(family);
       rows = rows.filter((row) => W.keepsRow(common, row));
       axis.values = entry ? axis.values.filter((value) => entry.columns.has(value)) : [];
@@ -135,14 +166,14 @@ window.Worklog = window.Worklog || {};
       if (!byCell.has(key)) byCell.set(key, []);
       byCell.get(key).push(value);
     });
-    const data = [...byCell.entries()].map(([key, values]) => {
+    const cells = [...byCell.entries()].map(([key, values]) => {
       const [x, y] = key.split("|").map(Number);
       const value = values.reduce((sum, item) => sum + item, 0) / values.length;
       min = Math.min(min, value);
       max = Math.max(max, value);
       return [x, y, value];
     });
-    if (!models.length || !data.length) {
+    if (!models.length || !cells.length) {
       showPlaceholder(
         el,
         hint,
@@ -169,6 +200,18 @@ window.Worklog = window.Worklog || {};
     const colors = rule.lower
       ? ["#1f7a5a", "#3ddc97", "#f4b942", "#ff6b6b"]
       : ["#1d3557", "#2a6f97", "#4cc9f0", "#3ddc97"];
+    const colorStops = colors.map(hexToRgb);
+    const vmin = Number.isFinite(min) ? min : 0;
+    const vmax =
+      Number.isFinite(max) && Number.isFinite(min) && max > min
+        ? max
+        : Number.isFinite(min)
+          ? min + 1e-9
+          : 1;
+    const data = cells.map(([x, y, value]) => ({
+      value: [x, y, value],
+      label: { color: heatLabelColor(colorStops, value, vmin, vmax) },
+    }));
     chart.setOption({
       backgroundColor: "transparent",
       animationDuration: 350,
@@ -200,8 +243,8 @@ window.Worklog = window.Worklog || {};
         axisTick: { show: false },
       },
       visualMap: {
-        min: Number.isFinite(min) ? min : 0,
-        max: Number.isFinite(max) && Number.isFinite(min) && max > min ? max : (Number.isFinite(min) ? min + 1e-9 : 1),
+        min: vmin,
+        max: vmax,
         calculable: false,
         orient: "horizontal",
         left: "center",

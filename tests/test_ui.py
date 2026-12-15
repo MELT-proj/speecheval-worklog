@@ -147,6 +147,23 @@ def test_matrix_renders_and_drilldown_opens(live_server, tmp_path):
         browser.close()
 
 
+def test_matrix_header_tooltip_names_the_real_benchmark(live_server, tmp_path):
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1500, "height": 1200})
+        page.goto(live_server)
+        header = page.locator("th.has-tip", has_text="FLEURS XtoEN").first
+        header.wait_for()
+        header.hover()
+        tip = page.locator(".hover-tip:not([hidden])")
+        tip.wait_for()
+        text = tip.inner_text()
+        assert "fleurs24-st-xen-dev" in text
+        assert "st-fleurs-de_en" in text
+        page.screenshot(path=str(tmp_path / "header-tooltip.png"), full_page=True)
+        browser.close()
+
+
 def test_page_boots_with_kpis_heatmap_feed_and_filters(live_server, tmp_path):
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -1046,7 +1063,7 @@ def trends_server(tmp_path):
                 dataset_id=f"fleurs-{lang}_en",
                 src=lang,
                 tgt="en",
-                metrics={"corpus_bleu": value},
+                metrics={"corpus_bleu": value, "metricx": 1 - value / 100},
                 campaign="speechval-trends",
                 created=f"2026-11-11T{step // 60000:02d}:00:00+00:00",
             )
@@ -1263,7 +1280,8 @@ def trends_gap_server(tmp_path):
         (51000, 30.0, "2026-11-10T14:00:00+00:00"),
     ]:
         log(f"fondue-step-{step}", "fleurs24-st-xen-dev",
-            "st-fleurs-de_en", "st", {"corpus_bleu": bleu}, created, src="de", tgt="en")
+            "st-fleurs-de_en", "st", {"corpus_bleu": bleu, "metricx": 1 - bleu / 100}, created,
+            src="de", tgt="en")
     cfg = dataclasses.replace(
         load_config(
             overrides={"roots": [str(tmp_path)], "include": ["*"], "cache": str(tmp_path / "w.sqlite")}

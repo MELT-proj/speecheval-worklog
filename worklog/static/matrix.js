@@ -28,8 +28,8 @@ window.Worklog = window.Worklog || {};
     return slice.lang || slice.slice || slice.benchmark;
   }
 
-  function selectedMetric(snapshot, state, task) {
-    return (state.metric && state.metric[task]) || snapshot.matrix[task].metric;
+  function selectedMetric(snapshot, state, task, family) {
+    return W.metricFor(snapshot, state, task, family);
   }
 
   function metricRule(matrix, name) {
@@ -56,19 +56,35 @@ window.Worklog = window.Worklog || {};
   function renderTable(snapshot, state, task, title) {
     const matrix = snapshot.matrix[task];
     if (!matrix) return null;
-    const metric = selectedMetric(snapshot, state, task);
-    const rule = metricRule(matrix, metric);
     const families = snapshot.filters.families.filter((name) => {
       if (state.family && name !== state.family) return false;
       return matrix.cells.some((cell) => cell.family === name);
     });
     if (!families.length) return null;
+    const explicit = state.metric && state.metric[task];
+    const familyMetric = {};
+    const familyRule = {};
+    for (const family of families) {
+      familyMetric[family] = selectedMetric(snapshot, state, task, family);
+      familyRule[family] = metricRule(matrix, familyMetric[family]);
+    }
+    // The task default is the title, unless no family reports it at all: then
+    // use the first family's resolved metric (BLEU-only test data still reads
+    // right; real ST data keeps MetricX).
+    const primaryMetric = explicit
+      ? explicit
+      : families.some((family) => familyMetric[family] === matrix.metric)
+        ? matrix.metric
+        : familyMetric[families[0]];
+    const primaryRule = metricRule(matrix, primaryMetric);
     const slices = W.visibleSlices(snapshot, state).filter((slice) => slice.task === task);
     const models = snapshot.filters.models.filter((model) =>
       W.modelVisible(snapshot, state, model, task)
     );
     const commonOn = !!(state.common && state.common[task]);
-    const common = commonOn ? W.commonColumns(snapshot, state, task, metric) : null;
+    const common = commonOn
+      ? W.commonColumns(snapshot, state, task, (family) => familyMetric[family])
+      : null;
     const cellSlices = commonOn ? slices.filter((slice) => W.keepsRow(common, slice)) : slices;
 
     const wrapper = document.createElement("section");
@@ -77,7 +93,11 @@ window.Worklog = window.Worklog || {};
     head.className = "matrix-head";
     const h = document.createElement("h3");
     h.className = "matrix-title";
-    h.textContent = `${title} · ${rule.label}${isPercent(metric) ? " (%)" : ""} ${rule.lower ? "↓" : "↑"}`;
+    h.textContent = `${title} · ${primaryRule.label}${isPercent(primaryMetric) ? " (%)" : ""} ${primaryRule.lower ? "↓" : "↑"}`;
+    const fallbacks = families
+      .filter((family) => familyMetric[family] !== primaryMetric)
+      .map((family) => `${family}: ${familyRule[family].label}`);
+    if (fallbacks.length) h.title = `Families without ${primaryRule.label} show ${fallbacks.join(", ")}`;
     head.appendChild(h);
     const select = document.createElement("select");
     select.id = `metric-${task}`;
@@ -87,7 +107,7 @@ window.Worklog = window.Worklog || {};
       const option = document.createElement("option");
       option.value = item.name;
       option.textContent = item.label;
-      if (item.name === metric) option.selected = true;
+      if (item.name === primaryMetric) option.selected = true;
       select.appendChild(option);
     }
     select.addEventListener("change", (event) => W.app.setMetric(task, event.target.value));
@@ -129,7 +149,26 @@ window.Worklog = window.Worklog || {};
     table.className = "matrix-table";
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
-    headRow.innerHTML = "<th>Model</th>" + families.map((f) => `<th>${W.escape(f)}</th>`).join("");
+    headRow.innerHTML = "<th>Model</th>";
+    const familyInfo = matrix.family_info || {};
+    for (const family of families) {
+      const suffix =
+        familyMetric[family] === primaryMetric
+          ? ""
+          : ` <span class="th-metric">${W.escape(familyRule[family].label)}</span>`;
+      const th = document.createElement("th");
+      th.innerHTML = `${W.escape(family)}${suffix}`;
+      const info = familyInfo[family] || {};
+      const benchmarks = info.benchmarks || [];
+      const slices = info.slices || [];
+      const lines = [family];
+      if (benchmarks.length) {
+        lines.push(`${benchmarks.length === 1 ? "Benchmark" : "Benchmarks"}: ${benchmarks.join(", ")}`);
+      }
+      if (slices.length) lines.push(`Slices: ${slices.join(", ")}`);
+      W.tip.attach(th, lines);
+      headRow.appendChild(th);
+    }
     thead.appendChild(headRow);
     table.appendChild(thead);
 
@@ -157,6 +196,7 @@ window.Worklog = window.Worklog || {};
         row.appendChild(nameCell);
 
         for (const family of families) {
+          const metric = familyMetric[family];
           const cellRows = cellSlices.filter((slice) => slice.model === model && slice.family === family);
           const cell = cellFor(cellRows, metric, state);
           grid[family].push({ model, value: cell.value, el: null });
@@ -187,10 +227,11 @@ window.Worklog = window.Worklog || {};
     for (const family of families) {
       const values = grid[family].filter((item) => Number.isFinite(item.value));
       if (values.length < 2) continue;
-      const best = rule.lower
+      const lower = familyRule[family].lower;
+      const best = lower
         ? Math.min(...values.map((item) => item.value))
         : Math.max(...values.map((item) => item.value));
-      const worst = rule.lower
+      const worst = lower
         ? Math.max(...values.map((item) => item.value))
         : Math.min(...values.map((item) => item.value));
       for (const item of values) {

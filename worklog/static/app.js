@@ -17,7 +17,7 @@ window.Worklog = window.Worklog || {};
 
   let snapshot = null;
   let lastRefresh = null;
-  const state = { metric: {} };
+  const state = { metric: {}, excluded: W.DEFAULT_EXCLUDED_LANGUAGES.slice() };
 
   function readHash() {
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
@@ -25,6 +25,9 @@ window.Worklog = window.Worklog || {};
     state.heatmap = params.get("heatmap") || "";
     state.metric = {};
     state.common = {};
+    state.excluded = params.has("excluded")
+      ? params.get("excluded").split(",").filter(Boolean)
+      : W.DEFAULT_EXCLUDED_LANGUAGES.slice();
     for (const [key, value] of params.entries()) {
       if (key.startsWith("metric-") && value) state.metric[key.slice("metric-".length)] = value;
       if (key.startsWith("common-") && value === "1") state.common[key.slice("common-".length)] = true;
@@ -41,6 +44,7 @@ window.Worklog = window.Worklog || {};
     for (const [task, on] of Object.entries(state.common || {})) {
       if (on) params.set(`common-${task}`, "1");
     }
+    params.set("excluded", W.excludedLanguages(state).join(","));
     if (state.showAllCheckpoints) params.set("showAll", "1");
     if (state.heatmap) params.set("heatmap", state.heatmap);
     const hash = params.toString();
@@ -85,6 +89,55 @@ window.Worklog = window.Worklog || {};
       });
       box.appendChild(field);
     }
+    const languages = choices("language");
+    if (languages.length) {
+      const excluded = new Set(W.excludedLanguages(state));
+      const field = document.createElement("div");
+      field.className = "field";
+      const label = document.createElement("span");
+      label.className = "field-label";
+      label.textContent = "Languages";
+      field.appendChild(label);
+      const details = document.createElement("details");
+      details.id = "language-menu";
+      details.className = "lineage-menu language-menu";
+      const summary = document.createElement("summary");
+      summary.id = "language-summary";
+      const options = document.createElement("div");
+      options.id = "language-toggles";
+      options.className = "lineage-options language-options";
+      options.setAttribute("aria-label", "Visible languages");
+      let checked = 0;
+      for (const lang of languages) {
+        const toggle = document.createElement("label");
+        toggle.className = "check language-toggle";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.className = "language-toggle";
+        input.id = `language-toggle-${lang}`;
+        input.value = lang;
+        input.dataset.lang = lang;
+        input.checked = !excluded.has(lang);
+        if (input.checked) checked += 1;
+        input.addEventListener("change", () => {
+          const hidden = new Set(W.excludedLanguages(state));
+          if (input.checked) hidden.delete(lang);
+          else hidden.add(lang);
+          state.excluded = [...hidden].sort();
+          summary.textContent = `Languages (${options.querySelectorAll("input:checked").length}/${languages.length})`;
+          writeHash();
+          renderResults();
+        });
+        toggle.appendChild(input);
+        toggle.appendChild(document.createTextNode(` ${lang}`));
+        options.appendChild(toggle);
+      }
+      summary.textContent = `Languages (${checked}/${languages.length})`;
+      details.appendChild(summary);
+      details.appendChild(options);
+      field.appendChild(details);
+      box.appendChild(field);
+    }
     const reset = document.createElement("button");
     reset.className = "btn ghost";
     reset.type = "button";
@@ -93,6 +146,7 @@ window.Worklog = window.Worklog || {};
       for (const [key] of FILTERS) state[key] = "";
       state.metric = {};
       state.common = {};
+      state.excluded = W.DEFAULT_EXCLUDED_LANGUAGES.slice();
       state.showAllCheckpoints = false;
       state.heatmap = "";
       writeHash();
@@ -125,16 +179,21 @@ window.Worklog = window.Worklog || {};
     el.textContent = `updated ${time} · ${snapshot ? snapshot.kpis.slices : 0} slices${warnings ? ` · ${warnings} warning(s)` : ""}`;
   }
 
-  function renderAll() {
+  function renderResults() {
     if (!snapshot) return;
     const showAll = document.getElementById("show-all-checkpoints");
     if (showAll) showAll.checked = !!state.showAllCheckpoints;
     renderKpis();
-    buildFilters();
     renderStatus();
     W.matrix.render(snapshot, state);
     W.charts.render(snapshot, state);
     W.feed.render(snapshot);
+  }
+
+  function renderAll() {
+    if (!snapshot) return;
+    buildFilters();
+    renderResults();
   }
 
   async function load(version) {

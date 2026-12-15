@@ -163,9 +163,42 @@ window.Worklog = window.Worklog || {};
     );
   };
 
-  /* The campaign / model-group / language filter every renderer applies. */
+  /* The metric to show for one family: an explicit table choice wins, then the
+     family's server-side default (MetricX for ST where it was scored, else the
+     first metric the family reports). */
+  W.metricFor = function (snapshot, state, task, family) {
+    const matrix = snapshot.matrix[task];
+    const chosen = state.metric && state.metric[task];
+    if (chosen) return chosen;
+    return (matrix.family_metrics || {})[family] || matrix.metric;
+  };
+
+  /* Languages hidden from every chart and table. Fresh sessions hide "ga". */
+  W.DEFAULT_EXCLUDED_LANGUAGES = ["ga"];
+  W.excludedLanguages = function (state) {
+    const raw = state
+      ? state.excluded !== undefined
+        ? state.excluded
+        : state.excludedLanguages
+      : undefined;
+    if (raw === undefined || raw === null) return W.DEFAULT_EXCLUDED_LANGUAGES.slice();
+    return [...raw];
+  };
+
+  /* Drop slices that involve an excluded language. In ST a slice involves a
+     language on either side, so hiding "de" also hides de->en and en->de. */
+  W.withoutExcludedLanguages = function (rows, state) {
+    const excluded = W.excludedLanguages(state);
+    if (!excluded.length) return rows;
+    const hidden = new Set(excluded);
+    return rows.filter(
+      (row) => !hidden.has(row.lang) && !hidden.has(row.src) && !hidden.has(row.tgt)
+    );
+  };
+
+  /* The campaign / model-group / excluded-language / language filter every renderer applies. */
   W.visibleSlices = function (snapshot, state) {
-    return W.baseSlices(snapshot, state).filter(
+    return W.withoutExcludedLanguages(W.baseSlices(snapshot, state), state).filter(
       (slice) =>
         !state.language ||
         slice.lang === state.language ||
@@ -176,8 +209,10 @@ window.Worklog = window.Worklog || {};
 
   /* The columns every visible model of a task has a result on, per family.
      A model that never ran a family does not veto it; a model that ran it and
-     has no finite value for `metric` there does. */
-  W.commonColumns = function (snapshot, state, task, metric) {
+     has no finite value for that family's metric does. *metricFor* is either a
+     metric name or a function from family name to metric name. */
+  W.commonColumns = function (snapshot, state, task, metricFor) {
+    const metricOf = typeof metricFor === "function" ? metricFor : () => metricFor;
     const group = (rows) => {
       const byFamily = new Map();
       for (const row of rows) {
@@ -186,15 +221,21 @@ window.Worklog = window.Worklog || {};
       }
       return byFamily;
     };
-    /* Participation is decided before the language filter, so a model that ran
-       the family but not the selected language still vetoes that language. */
-    const byFamily = group(W.baseSlices(snapshot, state).filter((row) => row.task === task));
+    /* Participation is decided before the single-language filter, so a model
+       that ran the family but not the selected language still vetoes that
+       language; excluded languages are removed first so they never veto. */
+    const byFamily = group(
+      W.withoutExcludedLanguages(W.baseSlices(snapshot, state), state).filter(
+        (row) => row.task === task
+      )
+    );
     const scoped = group(W.visibleSlices(snapshot, state).filter((row) => row.task === task));
     const models = snapshot.filters.models.filter((model) =>
       W.modelVisible(snapshot, state, model, task)
     );
     const common = new Map();
     for (const [family, familyRows] of byFamily) {
+      const metric = metricOf(family);
       const axis = W.axisFor(familyRows);
       const scopedRows = scoped.get(family) || [];
       let kept = null;
@@ -218,6 +259,75 @@ window.Worklog = window.Worklog || {};
     const entry = common.get(row.family);
     return !!entry && entry.columns.has(W.columnOf(row, entry.mode));
   };
+
+  /* A small floating popup for extra context: attach it to a header cell with
+     an array of lines (the first one becomes the heading). Mouseenter and
+     keyboard focus open it; leaving or blurring hides it. */
+  W.tip = (function () {
+    let node = null;
+
+    function ensure() {
+      if (node) return node;
+      node = document.createElement("div");
+      node.className = "hover-tip";
+      node.hidden = true;
+      node.setAttribute("role", "tooltip");
+      document.body.appendChild(node);
+      return node;
+    }
+
+    function place(target) {
+      const tip = ensure();
+      tip.style.left = "0px";
+      tip.style.top = "0px";
+      const box = tip.getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      const left = Math.min(
+        Math.max(8, rect.left + rect.width / 2 - box.width / 2),
+        Math.max(8, window.innerWidth - box.width - 8)
+      );
+      let top = rect.bottom + 8;
+      if (top + box.height > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - box.height - 8);
+      }
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    }
+
+    function hide() {
+      if (node) node.hidden = true;
+    }
+
+    function show(target) {
+      const lines = target.__tipLines || [];
+      if (!lines.length) return;
+      const tip = ensure();
+      tip.innerHTML = lines
+        .map((line, index) =>
+          index === 0
+            ? `<strong>${W.escape(line)}</strong>`
+            : `<span>${W.escape(line)}</span>`
+        )
+        .join("");
+      tip.hidden = false;
+      place(target);
+    }
+
+    function attach(target, lines) {
+      target.__tipLines = (lines || []).filter((line) => line);
+      if (!target.__tipLines.length) return;
+      target.classList.add("has-tip");
+      target.tabIndex = 0;
+      target.addEventListener("mouseenter", () => show(target));
+      target.addEventListener("mouseleave", hide);
+      target.addEventListener("focus", () => show(target));
+      target.addEventListener("blur", hide);
+    }
+
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return { attach, hide };
+  })();
 
   W.escape = function (text) {
     return String(text === null || text === undefined ? "" : text).replace(/[&<>"']/g, (ch) => ENTITIES[ch]);

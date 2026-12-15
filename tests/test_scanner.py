@@ -23,6 +23,48 @@ def test_metric_objects_are_unwrapped(tmp_path):
     assert scan_run(make_log(tmp_path, metrics={"corpus_bleu": 12.5})).metrics["corpus_bleu"] == 12.5
 
 
+def test_chunked_asr_metrics_gain_the_asr_headline(tmp_path):
+    p = make_log(
+        tmp_path,
+        benchmark="mcif-chunked-asr",
+        slice_id="chunked_asr-mcif-short-fixed-en",
+        task="chunked_asr",
+        dataset_id="mcif-short-fixed-en",
+        src=None,
+        tgt=None,
+        lang="en",
+        metrics={
+            "chunked_wer_en": 0.21,
+            "chunked_wer_en_extracted": 0.18,
+            "chunked_cer_en": 0.08,
+        },
+    )
+    metrics = scan_run(p).metrics
+    assert metrics["corpus_wer_raw"] == 0.21
+    assert metrics["corpus_wer_extracted"] == 0.18
+    assert metrics["corpus_cer_raw"] == 0.08
+    assert metrics["chunked_wer_en"] == 0.21
+
+
+def test_chunked_st_metrics_gain_the_st_headline(tmp_path):
+    p = make_log(
+        tmp_path,
+        benchmark="mcif-chunked-st",
+        slice_id="chunked_st-mcif-short-fixed-de",
+        task="chunked_st",
+        dataset_id="mcif-short-fixed-de",
+        src=None,
+        tgt=None,
+        lang="de",
+        metrics={"chunked_bleu": 31.0, "chunked_chrf": 48.0, "official_trans_comet": 0.72},
+    )
+    metrics = scan_run(p).metrics
+    assert metrics["corpus_bleu"] == 31.0
+    assert metrics["corpus_chrf"] == 48.0
+    assert metrics["comet"] == 0.72
+    assert metrics["chunked_bleu"] == 31.0
+
+
 def test_pending_post_scorer(tmp_path):
     p = make_log(tmp_path, post_scorers=("melteval/rescore.py@metricx_scorer",), metrics={"corpus_bleu": 24.5})
     assert scan_run(p).pending == ("metricx_scorer",)

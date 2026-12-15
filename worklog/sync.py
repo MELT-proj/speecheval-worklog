@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .config import Config
-from .scanner import ScannedRun, UnreadableLog, iter_log_paths, scan_run
+from .scanner import SCAN_VERSION, ScannedRun, UnreadableLog, iter_log_paths, scan_run
 from .store import Store
 
 
@@ -25,7 +25,11 @@ def sync_store(config: Config, store: Store) -> SyncResult:
     Deleted logs disappear from the store because the incoming set is built only
     from paths that still exist.
     """
-    known = store.stats()
+    # A scanner change can alter the rows for unchanged files; never trust
+    # cached stats from a previous extraction version, and rewrite every row
+    # (skip only the parse, not the upsert) when this pass is a rebuild.
+    rebuild = store.get_meta("scan_version") != SCAN_VERSION
+    known = {} if rebuild else store.stats()
     incoming: list[ScannedRun] = []
     seen: set[str] = set()
     parsed = 0
@@ -53,5 +57,6 @@ def sync_store(config: Config, store: Store) -> SyncResult:
         if row is not None:
             incoming.append(row)
     incoming.extend(row for row in store.all() if row.path in seen and row.path not in {r.path for r in incoming})
-    store.sync(incoming)
+    store.sync(incoming, force=rebuild, salt=SCAN_VERSION)
+    store.set_meta("scan_version", SCAN_VERSION)
     return SyncResult(parsed=parsed, warnings=warnings)

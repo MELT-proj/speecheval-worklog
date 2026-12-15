@@ -92,8 +92,15 @@ class Store:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def sync(self, runs: Iterable[ScannedRun]) -> str:
-        """Upsert *runs*, drop vanished paths, and return the new content version."""
+    def sync(self, runs: Iterable[ScannedRun], *, force: bool = False, salt: str = "") -> str:
+        """Upsert *runs*, drop vanished paths, and return the new content version.
+
+        Files whose ``(mtime_ns, size)`` did not change are normally skipped;
+        *force* rewrites every incoming row anyway, which is what a scanner
+        upgrade needs: the JSON is unchanged, but the parsed rows are not.
+        *salt* is folded into the version so clients refetch after such an
+        upgrade even when the file list is identical.
+        """
         incoming = list(runs)
         with self._connect() as conn:
             existing = {
@@ -104,7 +111,7 @@ class Store:
             for item in incoming:
                 keep.add(item.path)
                 old = existing.get(item.path)
-                if old and old[1] == item.mtime_ns and old[2] == item.size:
+                if not force and old and old[1] == item.mtime_ns and old[2] == item.size:
                     continue
                 conn.execute(
                     "INSERT INTO runs (path, mtime_ns, size, campaign, model, benchmark, slice, task, src, tgt,"
@@ -137,7 +144,7 @@ class Store:
                 conn.execute("DELETE FROM metrics WHERE run_id=?", (existing[path][0],))
                 conn.execute("DELETE FROM runs WHERE path=?", (path,))
 
-            version = self._version_of(incoming)
+            version = self._version_of(incoming, salt)
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('version', ?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -147,8 +154,10 @@ class Store:
         return version
 
     @staticmethod
-    def _version_of(runs: Sequence[ScannedRun]) -> str:
+    def _version_of(runs: Sequence[ScannedRun], salt: str = "") -> str:
         payload = "|".join(sorted(f"{r.path}:{r.mtime_ns}:{r.size}" for r in runs))
+        if salt:
+            payload = f"{salt}|{payload}"
         return hashlib.sha1(payload.encode()).hexdigest()[:12] if payload else "empty"
 
     def version(self) -> str:

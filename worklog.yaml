@@ -70,9 +70,12 @@ metrics:
   choice_accuracy: {label: Accuracy, lower: false}
   unresolved_rate: {label: Unresolved, lower: true}
 
+# Default metric per task. A family that never reports it (MCIF ST has no
+# MetricX) falls back to the first configured metric it does report, and the
+# table labels that column with the fallback's name.
 headline:
   asr: corpus_wer_raw
-  st: corpus_bleu
+  st: metricx
   audio_mcq: choice_accuracy
 
 # Trend lines: several model-name prefixes can share one label and identity.

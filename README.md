@@ -98,10 +98,15 @@ one column per language.
 
 The matrix cell is the **macro average of the per-slice values** for that
 model and family (or sample-weighted with `aggregate: weighted`), labelled with
-`scored/present`. The drill-down shows the per-slice corpus figures, which are
-the numbers to quote. A cell is `–` when nothing ran, `…` when the slices are
-scored but their post-scorer has not run yet, and `*` when only part of the
-family is scored.
+`scored/present`. ST defaults to **MetricX**; a family that never ran that
+scorer (for example MCIF ST, which reports BLEU/chrF/COMET) falls back to the
+first configured metric it does report, and its column header names that metric.
+Hovering (or keyboard-focusing) a column header shows the real benchmark ids and
+slice names behind the friendly label—for example `mcif-chunked-asr` and its
+`chunked_asr-mcif-short-*` slices under **MCIF ASR**. The drill-down shows the
+per-slice corpus figures, which are the numbers to
+quote. A cell is `–` when nothing ran, `…` when the slices are scored but their
+post-scorer has not run yet, and `*` when only part of the family is scored.
 
 ### Trends
 
@@ -116,8 +121,8 @@ single `step` base, while `eurollm-speech-16n-step-…` stays its own lineage.
 The page shows one line per lineage over checkpoint steps, one panel per
 benchmark family, grouped by task, with best and worst points marked in each
 metric's own direction. **Progress %** is the default x-axis; **Step** switches
-to absolute checkpoints. ST defaults to **MetricX** through
-`trends.default_metrics` (the matrix keeps its own headline). The **checkpoint
+to absolute checkpoints. ST defaults to **MetricX** on the matrix and trends
+(`headline.st` and `trends.default_metrics`). The **checkpoint
 leaderboard** ranks every checkpoint across the benchmarks it covered (mean
 rank, with coverage shown), ignores lineages you have hidden, and pins a chosen
 checkpoint as a vertical line on every panel. It shows the top five until you

@@ -151,12 +151,45 @@ def _flatten_metrics(scores: list[dict]) -> dict[str, float]:
 #: task of a log that predates the ``melteval_task`` metadata.
 _TASK_PREFIXES = ("chunked_asr", "chunked_st", "audio_mcq", "audio_chat", "asr", "st")
 
+#: The chunked (MCIF) scorers prefix the same corpus figures the matrix shows
+#: with ``chunked_`` (and the official post-scorer names COMET differently).
+#: Mirror those values under the canonical keys so a chunked slice lands in the
+#: cell of its task instead of staying an empty column. The original keys stay.
+_CHUNKED_METRIC_ALIASES = {
+    "chunked_asr": {
+        "chunked_wer_en": "corpus_wer_raw",
+        "chunked_wer_en_extracted": "corpus_wer_extracted",
+        "chunked_cer_en": "corpus_cer_raw",
+    },
+    "chunked_st": {
+        "chunked_bleu": "corpus_bleu",
+        "chunked_chrf": "corpus_chrf",
+        "official_trans_comet": "comet",
+    },
+}
+
+#: Bump when extraction changes shape without the source logs changing, so the
+#: cache is rebuilt instead of reusing rows produced by the old scanner.
+SCAN_VERSION = "3"
+
 
 def _task_from_eval(task_name: str) -> str:
     for prefix in _TASK_PREFIXES:
         if task_name.startswith(f"speech-{prefix}-") or task_name == f"speech-{prefix}":
             return prefix
     return ""
+
+
+def _canonical_metrics(metrics: dict[str, float], task: str) -> dict[str, float]:
+    """Add a chunked log's metrics under the canonical names the matrix reads."""
+    aliases = _CHUNKED_METRIC_ALIASES.get(task)
+    if not aliases:
+        return metrics
+    out = dict(metrics)
+    for source, target in aliases.items():
+        if target not in out and source in out:
+            out[target] = out[source]
+    return out
 
 
 def _path_parts(path: Path) -> tuple[str, str, str]:
@@ -203,7 +236,7 @@ def scan_run(path: Path) -> ScannedRun | None:
 
     results = body.get("results") or {}
     scores = results.get("scores") or []
-    metrics = _flatten_metrics(scores)
+    metrics = _canonical_metrics(_flatten_metrics(scores), task)
     if lang and grouped_asr_languages(metrics):
         # A pooled multilingual slice: the first sample's language is not the
         # run's language. Views expand the grouped metrics into one row each.

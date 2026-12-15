@@ -174,6 +174,38 @@ def _slice_row(config: Config, run: ScannedRun, split: str = "validation") -> di
     }
 
 
+def _family_metric(config: Config, default: str, rows: Sequence[ScannedRun]) -> str:
+    """The metric a family's cells use when the table has no explicit choice.
+
+    The task headline wins whenever the family reports it (ST is MetricX); a
+    family that never ran that scorer falls back to the first configured metric
+    it does report, so a benchmark is not silently reduced to an empty column.
+    """
+    def has(name: str) -> bool:
+        return any(isinstance(row.metrics.get(name), (int, float)) for row in rows)
+
+    if has(default):
+        return default
+    for name in config.metrics:
+        if name != default and has(name):
+            return name
+    return default
+
+
+def _family_info(family: Family, rows: Sequence[ScannedRun], split: str) -> dict:
+    """What a column actually covers: configured benchmark ids plus observed slices.
+
+    The header shows the friendly family name; this is the tooltip's payload,
+    so a name like "MCIF ST" still reveals the real ``mcif-chunked-st``
+    benchmark and the slices (``chunked_st-mcif-short-mixed-de``) behind it.
+    """
+    configured = family.test_benchmarks if split == "test" else family.benchmarks
+    return {
+        "benchmarks": sorted(set(configured) | {row.benchmark for row in rows}),
+        "slices": sorted({row.slice for row in rows}),
+    }
+
+
 def _cell(
     model: str, family: Family, rows: Sequence[ScannedRun], metric: str, kind: str
 ) -> dict:
@@ -193,6 +225,7 @@ def _cell(
     return {
         "model": model,
         "family": family.name,
+        "metric": metric,
         "value": aggregate(values, kind) if values else None,
         "n": len(values),
         "total": total,
@@ -228,16 +261,31 @@ def build_snapshot(
         rule = config.metrics.get(rule_name) if rule_name else None
         if not rule or not rule_name:
             continue
+        families = [family for family in config.families if family.task == task]
+        family_metrics = {
+            family.name: _family_metric(config, rule_name, slices_by_family.get(family.name, []))
+            for family in families
+        }
         cells = [
-            _cell(model, family, [r for r in slices_by_family.get(family.name, []) if r.model == model], rule_name, config.aggregate)
-            for family in config.families
-            if family.task == task
+            _cell(
+                model,
+                family,
+                [r for r in slices_by_family.get(family.name, []) if r.model == model],
+                family_metrics[family.name],
+                config.aggregate,
+            )
+            for family in families
             for model in models
         ]
         matrix[task] = {
             "metric": rule_name,
             "label": rule.label,
             "lower": rule.lower,
+            "family_metrics": family_metrics,
+            "family_info": {
+                family.name: _family_info(family, slices_by_family.get(family.name, []), split)
+                for family in families
+            },
             "metrics": [
                 {"name": name, "label": metric.label, "lower": metric.lower}
                 for name, metric in config.metrics.items()

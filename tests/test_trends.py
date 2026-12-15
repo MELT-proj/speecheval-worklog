@@ -121,9 +121,9 @@ def test_checkpoint_feed_has_headline_values_and_slice_counts(cfg):
     cfg = dataclasses.replace(cfg, trend_metrics={})
     runs = [
         run(model="fondue-step-3000", provider="melt/fondue-step-3000",
-            slice="st-fleurs-de_en", src="de", tgt="en", metrics={"corpus_bleu": 20.0}),
+            slice="st-fleurs-de_en", src="de", tgt="en", metrics={"metricx": 0.2}),
         run(model="fondue-step-3000", provider="melt/fondue-step-3000",
-            slice="st-fleurs-fr_en", src="fr", tgt="en", metrics={"corpus_bleu": 30.0}),
+            slice="st-fleurs-fr_en", src="fr", tgt="en", metrics={"metricx": 0.3}),
         run(model="fondue-step-3000", provider="melt/fondue-step-3000",
             benchmark="voxpopuli-dev", slice="asr-voxpopuli-de", task="asr",
             src=None, tgt=None, lang="de", metrics={"corpus_wer_raw": 0.12}),
@@ -131,7 +131,7 @@ def test_checkpoint_feed_has_headline_values_and_slice_counts(cfg):
     payload = build_trends(cfg, runs)
     row = next(row for row in payload["checkpoints"] if row["step"] == 3000)
     assert row["model"] == "fondue-step-3000"
-    assert row["values"] == {"FLEURS XtoEN": 25.0, "VoxPopuli": 0.12}
+    assert row["values"] == {"FLEURS XtoEN": 0.25, "VoxPopuli": 0.12}
     assert row["coverage"] == {"FLEURS XtoEN": 2, "VoxPopuli": 1}
 
 
@@ -227,7 +227,7 @@ def test_st_trend_default_is_metricx(cfg):
 
 def test_undefined_trend_metric_falls_back_to_the_headline(cfg):
     broken = dataclasses.replace(cfg, trend_metrics={"st": "nope"})
-    assert build_trends(broken, [])["tasks"]["st"]["metric"] == "corpus_bleu"
+    assert build_trends(broken, [])["tasks"]["st"]["metric"] == "metricx"
 
 
 def test_trends_ignores_test_benchmarks(cfg):

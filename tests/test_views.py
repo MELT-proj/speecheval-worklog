@@ -33,6 +33,36 @@ def test_matrix_cell_states(cfg):
     assert snap["kpis"]["pending"] == 1
 
 
+def test_st_families_default_to_metricx_and_fall_back_when_absent(cfg):
+    metricx = run(
+        model="fondue-step-1000", benchmark="covost2-test", slice="st-covost2-de_en",
+        metrics={"corpus_bleu": 20.0, "metricx": 0.25},
+    )
+    chunked = run(
+        model="fondue-step-1000", benchmark="mcif-chunked-st",
+        slice="chunked_st-mcif-short-fixed-de", task="chunked_st",
+        src=None, tgt=None, lang="de", metrics={"corpus_bleu": 30.0},
+    )  # fmt: skip
+    payload = build_snapshot(cfg, [metricx, chunked], [], "v", "now", split="test")
+    metrics = payload["matrix"]["st"]["family_metrics"]
+    assert metrics["CoVoST2 XtoEN"] == "metricx"
+    assert metrics["MCIF ST"] == "corpus_bleu"
+    cell = next(c for c in payload["matrix"]["st"]["cells"] if c["family"] == "MCIF ST")
+    assert cell["metric"] == "corpus_bleu" and cell["value"] == 30.0
+    info = payload["matrix"]["st"]["family_info"]["MCIF ST"]
+    assert info == {
+        "benchmarks": ["mcif-chunked-st"],
+        "slices": ["chunked_st-mcif-short-fixed-de"],
+    }
+
+
+def test_header_info_keeps_configured_benchmarks_without_rows(cfg):
+    payload = build_snapshot(cfg, [], [], "v", "now", split="test")
+    info = payload["matrix"]["st"]["family_info"]["FLEURS XtoEN"]
+    assert info["benchmarks"] == ["fleurs24-st-xen-test"]
+    assert info["slices"] == []
+
+
 def test_pending_only_cell(cfg):
     runs = [run(metrics={}, pending=("metricx_scorer",))]
     snap = build_snapshot(cfg, runs, [], "v1", "now")
@@ -50,7 +80,9 @@ def test_snapshot_exposes_aggregate_and_metric_choices(cfg):
     assert snap["aggregate"] == cfg.aggregate
     names = {m["name"] for m in snap["matrix"]["st"]["metrics"]}
     assert {"corpus_bleu", "corpus_chrf", "metricx"} <= names
-    assert snap["matrix"]["st"]["metric"] == "corpus_bleu"
+    assert snap["matrix"]["st"]["metric"] == "metricx"
+    # This run has BLEU but no MetricX, so its family falls back to BLEU.
+    assert snap["matrix"]["st"]["family_metrics"]["FLEURS XtoEN"] == "corpus_bleu"
 
 
 def test_warnings_are_passed_through(cfg):
