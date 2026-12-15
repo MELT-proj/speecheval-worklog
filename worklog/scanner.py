@@ -101,6 +101,29 @@ def parse_pair(
     return (None, None)
 
 
+#: Grouped ASR metrics the scorer writes per language: ``wer_de``, ``cer_fr``.
+#: Dataset ids with hyphens (MCIF's ``wer_mcif-short-fixed-en``) do not match.
+_GROUPED_ASR_RE = re.compile(r"^(?:wer|cer)_([a-z]{2})$")
+
+
+def grouped_asr_language(metric: str) -> str | None:
+    """The language code of a grouped ASR metric name, or ``None``."""
+    match = _GROUPED_ASR_RE.match(metric)
+    return match.group(1) if match else None
+
+
+def grouped_asr_languages(metrics: dict[str, float]) -> tuple[str, ...]:
+    """Language codes carried by a pooled ASR log's grouped metrics.
+
+    A pooled slice such as FLEURS ASR logs one score vector with
+    ``wer_<lang>``/``cer_<lang>`` per language instead of one slice per
+    language. Require at least two codes so single-language ASR runs keep the
+    slice's own ``lang``.
+    """
+    languages = {code for name in metrics if (code := grouped_asr_language(name))}
+    return tuple(sorted(languages)) if len(languages) > 1 else ()
+
+
 def _flatten_metrics(scores: list[dict]) -> dict[str, float]:
     """Every scorer's numeric metrics; namespaced only when two scorers collide."""
     seen: dict[str, int] = {}
@@ -181,6 +204,10 @@ def scan_run(path: Path) -> ScannedRun | None:
     results = body.get("results") or {}
     scores = results.get("scores") or []
     metrics = _flatten_metrics(scores)
+    if lang and grouped_asr_languages(metrics):
+        # A pooled multilingual slice: the first sample's language is not the
+        # run's language. Views expand the grouped metrics into one row each.
+        lang = None
     got_scorers = {str(s.get("name") or "").split("/")[-1] for s in scores}
     raw_declared = meta.get("melteval_post_scorers")
     if isinstance(raw_declared, str):

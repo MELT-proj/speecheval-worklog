@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .config import Config, Family
 from .scanner import ScannedRun, direction_of, model_family
-from .views import aggregate, checkpoint_of, family_of
+from .views import aggregate, checkpoint_of, expand_grouped_languages, family_of
 
 _GROUP_RANK = {"baseline": 0, "melt": 1, "smurf": 2, "other": 3}
 _GROUP_LABELS = {"baseline": "Baselines", "melt": "MELT", "smurf": "SMURF", "other": "Other"}
@@ -61,22 +61,23 @@ def _lineage_of(config: Config, model: str, group: str, base: str) -> LineageRef
 def fold_runs(config: Config, runs: Sequence[ScannedRun]) -> list[TrendRecord]:
     """Winning runs that belong to a configured family and a numeric checkpoint step."""
     winners: dict[tuple[str, str, str, int], TrendRecord] = {}
-    for run in runs:
-        if run.status != "success":
+    for raw in runs:
+        if raw.status != "success":
             continue
-        family = family_of(config, run)
-        step, base = step_of(run.model)
-        if family is None or step is None:
-            continue
-        group = model_family(run.provider or run.model)
-        record = TrendRecord(run, _lineage_of(config, run.model, group, base), family, step)
-        key = (record.lineage.id, run.benchmark, run.slice, step)
-        current = winners.get(key)
-        if current is None or ((run.created or ""), run.mtime_ns) > (
-            (current.run.created or ""),
-            current.run.mtime_ns,
-        ):
-            winners[key] = record
+        for run in expand_grouped_languages(raw):
+            family = family_of(config, run)
+            step, base = step_of(run.model)
+            if family is None or step is None:
+                continue
+            group = model_family(run.provider or run.model)
+            record = TrendRecord(run, _lineage_of(config, run.model, group, base), family, step)
+            key = (record.lineage.id, run.benchmark, run.slice, step)
+            current = winners.get(key)
+            if current is None or ((run.created or ""), run.mtime_ns) > (
+                (current.run.created or ""),
+                current.run.mtime_ns,
+            ):
+                winners[key] = record
     return sorted(winners.values(), key=lambda item: (item.lineage.id, item.step, item.run.benchmark, item.run.slice))
 
 

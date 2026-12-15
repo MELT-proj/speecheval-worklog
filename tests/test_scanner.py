@@ -81,6 +81,38 @@ def test_language_field_only_for_asr(tmp_path):
     assert asr.lang == "en"
 
 
+def test_pooled_asr_grouped_metrics_do_not_claim_the_first_sample_language(tmp_path):
+    pooled = scan_run(
+        make_log(
+            tmp_path,
+            benchmark="fleurs24-asr-test",
+            slice_id="asr",
+            task="asr",
+            dataset_id="fleurs",
+            src=None,
+            tgt=None,
+            lang="en",
+            metrics={"corpus_wer_raw": 0.11, "wer_en": 0.05, "wer_de": 0.08, "cer_de": 0.03},
+        )
+    )
+    assert pooled.lang is None
+    assert pooled.metrics["wer_de"] == 0.08
+    single = scan_run(
+        make_log(
+            tmp_path,
+            benchmark="voxpopuli-dev",
+            slice_id="asr-en",
+            task="asr",
+            dataset_id="voxpopuli-en-dev",
+            src=None,
+            tgt=None,
+            lang="en",
+            metrics={"corpus_wer_raw": 0.1, "wer_en": 0.1},
+        )
+    )
+    assert single.lang == "en"
+
+
 def test_list_shaped_post_scorers_that_already_ran(tmp_path):
     p = make_log(
         tmp_path,

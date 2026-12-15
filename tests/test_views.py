@@ -1,4 +1,4 @@
-from worklog.views import aggregate, build_snapshot, family_of, match_family
+from worklog.views import aggregate, build_snapshot, expand_grouped_languages, family_of, match_family
 
 from .helpers import run
 
@@ -121,6 +121,45 @@ def test_polyspeech_audio_mcq_is_a_classified_family(cfg):
     assert snap["matrix"]["audio_mcq"]["metric"] == "choice_accuracy"
     cell = next(c for c in snap["matrix"]["audio_mcq"]["cells"] if c["family"] == "PolySpeech")
     assert cell["value"] == 0.465
+
+
+def test_pooled_fleurs_asr_expands_into_one_slice_per_language(cfg):
+    pooled = run(
+        benchmark="fleurs24-asr-test",
+        slice="asr",
+        task="asr",
+        src=None,
+        tgt=None,
+        lang=None,
+        total_samples=60,
+        metrics={
+            "corpus_wer_raw": 0.12,
+            "corpus_wer_extracted": 0.10,
+            "corpus_cer": 0.06,
+            "wer_bg": 0.10,
+            "wer_de": 0.05,
+            "wer_en": 0.04,
+            "cer_bg": 0.06,
+            "cer_de": 0.03,
+            "cer_en": 0.02,
+        },
+    )
+    parts = expand_grouped_languages(pooled)
+    assert [part.lang for part in parts] == ["bg", "de", "en"]
+    assert [part.slice for part in parts] == ["asr-bg", "asr-de", "asr-en"]
+    assert [part.metrics["corpus_wer_raw"] for part in parts] == [0.10, 0.05, 0.04]
+    assert all("corpus_wer_extracted" not in part.metrics for part in parts)
+
+    payload = build_snapshot(cfg, [pooled], [], "v", "now", split="test")
+    slices = payload["slices"]
+    assert [row["lang"] for row in slices] == ["bg", "de", "en"]
+    assert {row["family"] for row in slices} == {"FLEURS ASR"}
+    assert slices[0]["metrics"]["corpus_wer_raw"] == 0.10
+    cell = next(
+        cell for cell in payload["matrix"]["asr"]["cells"] if cell["family"] == "FLEURS ASR"
+    )
+    assert cell["value"] == (0.10 + 0.05 + 0.04) / 3
+    assert cell["n"] == 3 and cell["total"] == 3
 
 
 def test_match_family_per_split(cfg):

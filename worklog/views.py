@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 
 from .config import Config, Family
-from .scanner import ScannedRun, direction_of, model_family
+from .scanner import ScannedRun, direction_of, grouped_asr_language, grouped_asr_languages, model_family
 
 _STEP_RE = re.compile(r"^(?P<base>.+)-step-(?P<step>\d+)$")
 
@@ -60,6 +61,55 @@ def checkpoint_flags(models: Sequence[str], groups: dict[str, str]) -> dict[str,
 
 def _task_key(task: str) -> str:
     return task.removeprefix("chunked_")
+
+
+#: Corpus metrics a pooled ASR log writes once over all languages; per-language
+#: rows get their own values from the grouped ``wer_<lang>``/``cer_<lang>`` keys.
+_POOLED_ASR_METRICS = frozenset({
+    "corpus_wer_raw",
+    "corpus_wer_extracted",
+    "corpus_cer",
+    "corpus_cer_extracted",
+    "corpus_cer_raw",
+    "preamble_rate",
+})
+
+
+def expand_grouped_languages(run: ScannedRun) -> list[ScannedRun]:
+    """Split a pooled multilingual ASR run into one run per language.
+
+    ``fleurs24-asr-test`` is one pooled slice whose scorer logs grouped
+    ``wer_<lang>``/``cer_<lang>`` metrics. The matrix, language heatmap,
+    filters and trends all work on one row per language, so expand the grouped
+    metrics here; the stored log row and its ``row_id`` stay untouched and
+    every language still points at the same inspectable log.
+    """
+    if _task_key(run.task) != "asr":
+        return [run]
+    languages = grouped_asr_languages(run.metrics)
+    if not languages:
+        return [run]
+    base = {
+        name: value
+        for name, value in run.metrics.items()
+        if grouped_asr_language(name) is None and name not in _POOLED_ASR_METRICS
+    }
+    expanded: list[ScannedRun] = []
+    for language in languages:
+        metrics = dict(base)
+        for kind in ("wer", "cer"):
+            value = run.metrics.get(f"{kind}_{language}")
+            if value is not None:
+                metrics[f"{kind}_{language}"] = value
+        if (wer := run.metrics.get(f"wer_{language}")) is not None:
+            metrics["corpus_wer_raw"] = wer
+        if (cer := run.metrics.get(f"cer_{language}")) is not None:
+            metrics["corpus_cer"] = cer
+            metrics["corpus_cer_raw"] = cer
+        expanded.append(
+            replace(run, lang=language, slice=f"{run.slice}-{language}", metrics=metrics)
+        )
+    return expanded
 
 
 def match_family(
@@ -161,6 +211,7 @@ def build_snapshot(
     split: str = "validation",
 ) -> dict:
     """The whole view payload: slices, server-side matrix, filters, KPIs and feed."""
+    runs = [part for run in runs for part in expand_grouped_languages(run)]
     slices = [_slice_row(config, run, split) for run in runs]
     providers = {run.model: (run.provider or run.model) for run in runs}
     model_groups = {model: model_family(provider) for model, provider in providers.items()}
