@@ -26,26 +26,26 @@ families:
   - {name: FLEURS ENtoX, task: st, direction: enx, benchmarks: [fleurs24-st-enx-dev],
      test_benchmarks: [fleurs24-st-enx-test]}
   - {name: CoVoST2 XtoEN, task: st, direction: xen, benchmarks: [covost2-dev],
-     test_benchmarks: [covost2-test]}
+     test_benchmarks: [covost2-test, covost2-xen-test]}
   - {name: CoVoST2 ENtoX, task: st, direction: enx, benchmarks: [covost2-enx-dev],
      test_benchmarks: [covost2-enx-test]}
   - {name: Europarl XtoEN, task: st, direction: xen, benchmarks: [europarl-st-dev],
-     test_benchmarks: [europarl-st-test]}
+     test_benchmarks: [europarl-st-test, europarl-st-xen-test]}
   - {name: Europarl ENtoX, task: st, direction: enx, benchmarks: [europarl-st-dev],
-     test_benchmarks: [europarl-st-test]}
+     test_benchmarks: [europarl-st-test, europarl-st-enx-test]}
   # Pairs with no English side (de->es, fr->it, ...), which match neither family
   # above: a slice takes the first family that matches, and this one has no
   # direction, so it catches only the leftovers. Qwen3-Omni is the only row
   # that runs them; the en-only baselines skip them.
-  - {name: Europarl other pairs, task: st, benchmarks: [europarl-st-dev], test_benchmarks: [europarl-st-test]}
+  - {name: Europarl other pairs, task: st, benchmarks: [europarl-st-dev], test_benchmarks: [europarl-st-test, europarl-st-multilingual-test]}
   - {name: PolySpeech, task: audio_mcq, benchmarks: [polyspeech-100-pa_qt-200]}
   # Test-only families: `benchmarks: []` because no validation campaign ran
   # these, so the column exists on /test and nowhere else.
   - {name: FALAR, task: asr, benchmarks: [], test_benchmarks: [falar-test]}
   - {name: MLS, task: asr, benchmarks: [], test_benchmarks: [mls-test]}
   - {name: FLEURS ASR, task: asr, benchmarks: [], test_benchmarks: [fleurs24-asr-test]}
-  - {name: MCIF ASR, task: asr, benchmarks: [], test_benchmarks: [mcif-chunked-asr]}
-  - {name: MCIF ST, task: st, benchmarks: [], test_benchmarks: [mcif-chunked-st]}
+  - {name: MCIF ASR, task: asr, benchmarks: [], test_benchmarks: [mcif-chunked-asr, mcif-asr]}
+  - {name: MCIF ST, task: st, benchmarks: [], test_benchmarks: [mcif-chunked-st, mcif-st]}
 
 # Test-side benchmarks that have no validation column at all: they appear in
 # the test page's feed and inspector, never in the matrix and never on Results.
@@ -53,10 +53,12 @@ families:
 # configs/eval/suites/speechval-test.yaml). Listing an id here *and* in a
 # family's `test_benchmarks` keeps it feed-only, so move ids out of this list
 # when giving them a column. `mcif-sfp` and `air-bench-chat-speech` are
-# audio_chat with no headline metric, so they stay feed-only on purpose.
+# audio_chat and `voicebench-programmatic` is voicebench_mcq; none has a
+# headline metric, so they stay feed-only on purpose.
 test_benchmarks:
   - mcif-sfp
   - air-bench-chat-speech
+  - voicebench-programmatic
 
 metrics:
   corpus_wer_raw: {label: WER, lower: true}
