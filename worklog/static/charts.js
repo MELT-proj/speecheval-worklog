@@ -3,6 +3,7 @@ window.Worklog = window.Worklog || {};
 
 (function (W) {
   let chart = null;
+  let directionCharts = [];
 
   function taskForFamily(snapshot, family) {
     for (const [task, matrix] of Object.entries(snapshot.matrix)) {
@@ -101,6 +102,7 @@ window.Worklog = window.Worklog || {};
   }
 
   function render(snapshot, state) {
+    renderDirections(snapshot, state);
     const el = document.getElementById("heatmap");
     const hint = document.getElementById("heatmap-hint");
     if (!el) return;
@@ -126,6 +128,15 @@ window.Worklog = window.Worklog || {};
     };
 
     let rows = slices.filter((slice) => slice.family === family && slice.task === task);
+    if (task === "st" && rows.some((row) => row.src && row.tgt && !row.direction)) {
+      showPlaceholder(
+        el,
+        hint,
+        `${family} contains non-English X → Y pairs; use Translation directions below.`
+      );
+      if (hint) hint.textContent = `${family} · X → Y pairs · see Translation directions`;
+      return;
+    }
     const models = snapshot.filters.models.filter(
       (model) =>
         W.modelVisible(snapshot, state, model, task) && rows.some((row) => row.model === model)
@@ -275,6 +286,285 @@ window.Worklog = window.Worklog || {};
     }
   }
 
-  window.addEventListener("resize", () => chart && chart.resize());
-  W.charts = { render };
+  function directionField(labelText, id, values, selected, onChange) {
+    const field = document.createElement("div");
+    field.className = "field";
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = labelText;
+    const select = document.createElement("select");
+    select.id = id;
+    for (const value of values) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value;
+      if (value === selected) option.selected = true;
+      select.appendChild(option);
+    }
+    select.addEventListener("change", () => onChange(select.value));
+    field.appendChild(label);
+    field.appendChild(select);
+    return field;
+  }
+
+  function renderDirectionPanel(container, options) {
+    const panel = document.createElement("div");
+    panel.className = "direction-panel";
+    panel.dataset.direction = options.direction;
+    const title = document.createElement("h3");
+    title.textContent = options.title;
+    panel.appendChild(title);
+    const el = document.createElement("div");
+    el.className = "direction-chart";
+    el.id = `direction-${options.direction}-chart`;
+    panel.appendChild(el);
+    container.appendChild(panel);
+
+    if (!options.models.length || !options.cols.length || !options.cells.length) {
+      el.innerHTML = `<div class="placeholder">${W.escape(options.emptyMessage)}</div>`;
+      return;
+    }
+    el.style.height = `${Math.max(260, 46 + options.models.length * 38)}px`;
+    const instance = echarts.init(el, null, { renderer: "canvas" });
+    directionCharts.push(instance);
+    const data = options.cells.map(([x, y, value]) => ({
+      value: [x, y, value],
+      label: { color: heatLabelColor(options.colorStops, value, options.vmin, options.vmax) },
+    }));
+    instance.setOption({
+      backgroundColor: "transparent",
+      animationDuration: 300,
+      tooltip: {
+        backgroundColor: options.css.panel,
+        borderColor: options.css.gridLine,
+        textStyle: { color: options.css.text },
+        formatter: (item) => {
+          const model = options.models[item.value[1]];
+          const column = options.cols[item.value[0]];
+          const value = options.percent
+            ? (item.value[2] * 100).toFixed(2)
+            : item.value[2].toFixed(2);
+          return `<b>${W.escape(model)}</b><br/>${W.escape(options.pairLabel(column))} · ${W.escape(options.rule.label)}: ${value}`;
+        },
+      },
+      grid: { left: 230, right: 24, top: 18, bottom: 78 },
+      xAxis: {
+        type: "category",
+        data: options.cols,
+        splitArea: { show: true, areaStyle: { color: ["transparent", "rgba(127,127,127,.06)"] } },
+        axisLabel: { color: options.css.ink, fontSize: 11 },
+        axisLine: { lineStyle: { color: options.css.gridLine } },
+        axisTick: { show: false },
+      },
+      yAxis: {
+        type: "category",
+        data: options.models,
+        axisLabel: { color: options.css.ink, fontSize: 11, fontFamily: "ui-monospace, monospace" },
+        axisLine: { show: false },
+        axisTick: { show: false },
+      },
+      visualMap: {
+        min: options.vmin,
+        max: options.vmax,
+        calculable: false,
+        orient: "horizontal",
+        left: "center",
+        bottom: 8,
+        itemWidth: 12,
+        itemHeight: 90,
+        textStyle: { color: options.css.ink, fontSize: 10 },
+        formatter: (value) => (options.percent ? (value * 100).toFixed(0) : value.toFixed(1)),
+        inRange: { color: options.colors },
+      },
+      series: [
+        {
+          type: "heatmap",
+          data,
+          label: {
+            show: true,
+            color: "#071014",
+            fontSize: 10,
+            formatter: (item) =>
+              options.percent ? (item.value[2] * 100).toFixed(1) : item.value[2].toFixed(1),
+          },
+          itemStyle: { borderColor: options.css.pageBg, borderWidth: 2, borderRadius: 4 },
+          emphasis: { itemStyle: { borderColor: "#e6edf3", borderWidth: 1 } },
+        },
+      ],
+    });
+  }
+
+  function renderDirections(snapshot, state) {
+    const container = document.getElementById("directions");
+    const controls = document.getElementById("directions-controls");
+    const hint = document.getElementById("directions-hint");
+    if (!container || !controls) return;
+    for (const instance of directionCharts) instance.dispose();
+    directionCharts = [];
+    controls.innerHTML = "";
+    container.innerHTML = "";
+
+    const slices = W.visibleSlices(snapshot, state);
+    const familyRows = (family) =>
+      slices.filter(
+        (slice) => slice.task === "st" && slice.family === family && slice.src && slice.tgt
+      );
+    const present = new Set(
+      slices.filter((slice) => slice.task === "st" && slice.src && slice.tgt).map((slice) => slice.family)
+    );
+    const families = snapshot.filters.families.filter(
+      (name) =>
+        present.has(name) &&
+        taskForFamily(snapshot, name) === "st" &&
+        (!state.task || state.task === "st") &&
+        (!state.family || name === state.family)
+    );
+    if (!families.length) {
+      if (hint) hint.textContent = "No ST direction data for the current filters.";
+      container.innerHTML =
+        '<div class="placeholder">No speech translation directions for the current filters.</div>';
+      return;
+    }
+
+    let family = state.directionFamily;
+    if (!family || !families.includes(family)) {
+      const ambiguous = families.find((name) => familyRows(name).some((row) => !row.direction));
+      family = ambiguous || (state.heatmap && families.includes(state.heatmap) ? state.heatmap : families[0]);
+    }
+    state.directionFamily = family;
+    const rows = familyRows(family);
+    const languages = [...new Set(rows.flatMap((row) => [row.src, row.tgt]))].sort();
+    if (!languages.length) {
+      if (hint) hint.textContent = "No ST direction data for the current filters.";
+      container.innerHTML = '<div class="placeholder">No speech translation directions for this family.</div>';
+      return;
+    }
+    let language = state.directionLanguage;
+    if (!language || !languages.includes(language)) {
+      if (state.language && languages.includes(state.language)) {
+        language = state.language;
+      } else {
+        const counts = new Map();
+        for (const row of rows) {
+          counts.set(row.src, (counts.get(row.src) || 0) + 1);
+          counts.set(row.tgt, (counts.get(row.tgt) || 0) + 1);
+        }
+        language = languages
+          .slice()
+          .sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b))[0];
+      }
+    }
+    state.directionLanguage = language;
+
+    const metric = selectedMetric(snapshot, state, "st", family);
+    const matrix = snapshot.matrix.st || {};
+    const rule = (matrix.metrics || []).find((item) => item.name === metric) || {
+      name: metric,
+      label: metric,
+      lower: matrix.lower ?? true,
+    };
+    const percent =
+      metric.includes("wer") ||
+      metric.includes("cer") ||
+      metric.includes("accuracy") ||
+      metric.includes("unresolved");
+    const models = snapshot.filters.models.filter(
+      (model) =>
+        W.modelVisible(snapshot, state, model, "st") && rows.some((row) => row.model === model)
+    );
+    const outgoing = rows.filter((row) => row.src === language);
+    const incoming = rows.filter((row) => row.tgt === language);
+    const outCols = [...new Set(outgoing.map((row) => row.tgt))].sort();
+    const inCols = [...new Set(incoming.map((row) => row.src))].sort();
+
+    const cellsFor = (panelRows, cols, mode) => {
+      const byCell = new Map();
+      for (const row of panelRows) {
+        const value = row.metrics[metric];
+        if (!Number.isFinite(value)) continue;
+        const column = mode === "out" ? row.tgt : row.src;
+        const x = cols.indexOf(column);
+        const y = models.indexOf(row.model);
+        if (x < 0 || y < 0) continue;
+        const key = `${x}|${y}`;
+        if (!byCell.has(key)) byCell.set(key, []);
+        byCell.get(key).push({ value, samples: row.samples });
+      }
+      return [...byCell.entries()]
+        .map(([key, values]) => {
+          const [x, y] = key.split("|").map(Number);
+          return [x, y, W.average(values, state.aggregate || "macro")];
+        })
+        .filter((cell) => Number.isFinite(cell[2]));
+    };
+    const outCells = cellsFor(outgoing, outCols, "out");
+    const inCells = cellsFor(incoming, inCols, "in");
+
+    controls.appendChild(
+      directionField("Benchmark", "direction-family", families, family, (value) =>
+        W.app.setDirectionFamily(value)
+      )
+    );
+    controls.appendChild(
+      directionField("Language", "direction-language", languages, language, (value) =>
+        W.app.setDirectionLanguage(value)
+      )
+    );
+    if (hint) {
+      hint.textContent = `${family} · ${rule.label}${percent ? " (%)" : ""}${rule.lower ? " · lower is better" : ""}`;
+    }
+
+    const allValues = [...outCells.map((cell) => cell[2]), ...inCells.map((cell) => cell[2])];
+    const min = allValues.length ? Math.min(...allValues) : NaN;
+    const max = allValues.length ? Math.max(...allValues) : NaN;
+    const vmin = Number.isFinite(min) ? min : 0;
+    const vmax =
+      Number.isFinite(max) && max > min ? max : Number.isFinite(min) ? min + 1e-9 : 1;
+    const colors = rule.lower
+      ? ["#1f7a5a", "#3ddc97", "#f4b942", "#ff6b6b"]
+      : ["#1d3557", "#2a6f97", "#4cc9f0", "#3ddc97"];
+    const colorStops = colors.map(hexToRgb);
+    const cssRaw = getComputedStyle(document.documentElement);
+    const css = {
+      ink: cssRaw.getPropertyValue("--muted").trim() || "#8b98a9",
+      gridLine: cssRaw.getPropertyValue("--line").trim() || "#263041",
+      panel: cssRaw.getPropertyValue("--panel").trim() || "#161b22",
+      text: cssRaw.getPropertyValue("--text").trim() || "#e6edf3",
+      pageBg: cssRaw.getPropertyValue("--bg").trim() || "#0f1216",
+    };
+    const shared = {
+      models,
+      rule,
+      percent,
+      colors,
+      colorStops,
+      vmin,
+      vmax,
+      css,
+    };
+    renderDirectionPanel(container, {
+      ...shared,
+      direction: "out",
+      title: `${language} → all`,
+      cols: outCols,
+      cells: outCells,
+      pairLabel: (column) => `${language} → ${column}`,
+      emptyMessage: `No results from ${language} in this benchmark.`,
+    });
+    renderDirectionPanel(container, {
+      ...shared,
+      direction: "in",
+      title: `all → ${language}`,
+      cols: inCols,
+      cells: inCells,
+      pairLabel: (column) => `${column} → ${language}`,
+      emptyMessage: `No results into ${language} in this benchmark.`,
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (chart) chart.resize();
+    for (const instance of directionCharts) instance.resize();
+  });
+  W.charts = { render, renderDirections };
 })(window.Worklog);

@@ -249,21 +249,35 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Scan once, keep scanning in a daemon thread, serve."""
-    args = _parser().parse_args(argv)
-    config = load_config(
-        args.config,
+def config_from_environment() -> Config:
+    """Load config with the production server's environment overrides.
+
+    ``WORKLOG_CONFIG`` selects a YAML path; ``WORKLOG_ROOTS``/``WORKLOG_ROOT``,
+    ``WORKLOG_CACHE``, ``WORKLOG_HOST`` and ``WORKLOG_PORT`` override the
+    corresponding config values.
+    """
+    config_path = os.environ.get("WORKLOG_CONFIG")
+    port_raw = os.environ.get("WORKLOG_PORT")
+    try:
+        port = int(port_raw) if port_raw else None
+    except ValueError as error:
+        raise ValueError(f"WORKLOG_PORT must be an integer, got {port_raw!r}") from error
+    roots_raw = os.environ.get("WORKLOG_ROOTS") or os.environ.get("WORKLOG_ROOT")
+    roots = [part for part in roots_raw.split(os.pathsep) if part] if roots_raw else None
+    return load_config(
+        Path(config_path) if config_path else None,
         overrides={
-            "roots": args.root,
-            "cache": args.cache,
-            "port": args.port,
-            "host": args.host,
-            "interval_seconds": args.interval,
+            "roots": roots,
+            "cache": os.environ.get("WORKLOG_CACHE"),
+            "host": os.environ.get("WORKLOG_HOST"),
+            "port": port,
         },
     )
+
+
+def _runtime(config: Config, password: str | None) -> Flask:
+    """Build the app and start the background scanner that the CLI and WSGI share."""
     store = open_store(config.cache, fallback_dir=Path.cwd() / ".cache")
-    password = os.environ.get("WORKLOG_PASSWORD") or None
     if password is None and not is_loopback(config.host):
         raise SystemExit(
             f"refusing to listen on {config.host} without WORKLOG_PASSWORD; "
@@ -287,4 +301,29 @@ def main(argv: list[str] | None = None) -> None:
             time.sleep(config.interval_seconds)
 
     threading.Thread(target=loop, daemon=True, name="worklog-scanner").start()
+    return app
+
+
+def create_production_app() -> Flask:
+    """WSGI app for a production server (gunicorn), configured from the environment."""
+    config = config_from_environment()
+    password = os.environ.get("WORKLOG_PASSWORD") or None
+    return _runtime(config, password)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Scan once, keep scanning in a daemon thread, serve."""
+    args = _parser().parse_args(argv)
+    config = load_config(
+        args.config,
+        overrides={
+            "roots": args.root,
+            "cache": args.cache,
+            "port": args.port,
+            "host": args.host,
+            "interval_seconds": args.interval,
+        },
+    )
+    password = os.environ.get("WORKLOG_PASSWORD") or None
+    app = _runtime(config, password)
     app.run(host=config.host, port=config.port, threaded=True)

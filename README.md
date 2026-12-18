@@ -44,6 +44,22 @@ python app.py --root /mnt/scratch-artemis/giuseppe/melt-data/eval-runs \
 WORKLOG_PASSWORD=… python app.py --host 0.0.0.0   # shared: login required
 ```
 
+For production, run it under gunicorn with the helper script:
+
+```bash
+WORKLOG_PASSWORD=… ./scripts/serve_prod.sh
+```
+
+It reads `worklog.yaml` (overridable with `WORKLOG_CONFIG`), sources
+`$HOME/worklog/worklog.env` when present (override with `WORKLOG_ENV_FILE`),
+and defaults to the deployed paths: logs under `$HOME/melt-data/eval-runs`,
+cache at `$HOME/worklog/worklog.sqlite`, port `8765`, and output appended to
+`$HOME/worklog/run.log`. `WORKLOG_ROOT`/`WORKLOG_ROOTS`, `WORKLOG_CACHE`,
+`WORKLOG_HOST`, `WORKLOG_PORT` and `WORKLOG_PASSWORD` override those values.
+The default is one gthread worker with 8 threads, because the background
+scanner and login throttle live in-process; tune with `WORKLOG_WORKERS`,
+`WORKLOG_THREADS` and `WORKLOG_TIMEOUT` if needed.
+
 Without `WORKLOG_PASSWORD` the bind address must stay on loopback
 (`127.0.0.1`, `localhost`, `::1`); a non-loopback host without one exits with a
 message instead of serving openly.

@@ -17,17 +17,28 @@ window.Worklog = window.Worklog || {};
 
   let snapshot = null;
   let lastRefresh = null;
-  const state = { metric: {}, excluded: W.DEFAULT_EXCLUDED_LANGUAGES.slice() };
+  const state = {
+    metric: {},
+    excluded: W.DEFAULT_EXCLUDED_LANGUAGES.slice(),
+    excludedModels: [],
+    directionFamily: "",
+    directionLanguage: "",
+  };
 
   function readHash() {
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
     for (const [key] of FILTERS) state[key] = params.get(key) || "";
     state.heatmap = params.get("heatmap") || "";
+    state.directionFamily = params.get("dirFamily") || "";
+    state.directionLanguage = params.get("dirLang") || "";
     state.metric = {};
     state.common = {};
     state.excluded = params.has("excluded")
       ? params.get("excluded").split(",").filter(Boolean)
       : W.DEFAULT_EXCLUDED_LANGUAGES.slice();
+    state.excludedModels = params.has("excludedModels")
+      ? params.get("excludedModels").split(",").filter(Boolean)
+      : [];
     for (const [key, value] of params.entries()) {
       if (key.startsWith("metric-") && value) state.metric[key.slice("metric-".length)] = value;
       if (key.startsWith("common-") && value === "1") state.common[key.slice("common-".length)] = true;
@@ -45,8 +56,11 @@ window.Worklog = window.Worklog || {};
       if (on) params.set(`common-${task}`, "1");
     }
     params.set("excluded", W.excludedLanguages(state).join(","));
+    if (W.excludedModels(state).length) params.set("excludedModels", W.excludedModels(state).join(","));
     if (state.showAllCheckpoints) params.set("showAll", "1");
     if (state.heatmap) params.set("heatmap", state.heatmap);
+    if (state.directionFamily) params.set("dirFamily", state.directionFamily);
+    if (state.directionLanguage) params.set("dirLang", state.directionLanguage);
     const hash = params.toString();
     history.replaceState(null, "", hash ? `#${hash}` : location.pathname + location.search);
   }
@@ -65,6 +79,7 @@ window.Worklog = window.Worklog || {};
     if (key === "task") return Object.keys(snapshot.matrix).map((task) => [task, TASK_LABELS[task] || task]);
     if (key === "family") return snapshot.filters.families;
     if (key === "language") return snapshot.filters.languages;
+    if (key === "model") return snapshot.filters.models;
     return [];
   }
 
@@ -138,6 +153,55 @@ window.Worklog = window.Worklog || {};
       field.appendChild(details);
       box.appendChild(field);
     }
+    const models = choices("model");
+    if (models.length) {
+      const excluded = new Set(W.excludedModels(state));
+      const field = document.createElement("div");
+      field.className = "field";
+      const label = document.createElement("span");
+      label.className = "field-label";
+      label.textContent = "Models";
+      field.appendChild(label);
+      const details = document.createElement("details");
+      details.id = "model-menu";
+      details.className = "lineage-menu model-menu";
+      const summary = document.createElement("summary");
+      summary.id = "model-summary";
+      const options = document.createElement("div");
+      options.id = "model-toggles";
+      options.className = "lineage-options model-options";
+      options.setAttribute("aria-label", "Visible models");
+      let checked = 0;
+      for (const model of models) {
+        const toggle = document.createElement("label");
+        toggle.className = "check model-toggle";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.className = "model-toggle";
+        input.id = `model-toggle-${model.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
+        input.value = model;
+        input.dataset.model = model;
+        input.checked = !excluded.has(model);
+        if (input.checked) checked += 1;
+        input.addEventListener("change", () => {
+          const hidden = new Set(W.excludedModels(state));
+          if (input.checked) hidden.delete(model);
+          else hidden.add(model);
+          state.excludedModels = [...hidden].sort();
+          summary.textContent = `Models (${options.querySelectorAll("input:checked").length}/${models.length})`;
+          writeHash();
+          renderResults();
+        });
+        toggle.appendChild(input);
+        toggle.appendChild(document.createTextNode(` ${model}`));
+        options.appendChild(toggle);
+      }
+      summary.textContent = `Models (${checked}/${models.length})`;
+      details.appendChild(summary);
+      details.appendChild(options);
+      field.appendChild(details);
+      box.appendChild(field);
+    }
     const reset = document.createElement("button");
     reset.className = "btn ghost";
     reset.type = "button";
@@ -147,8 +211,11 @@ window.Worklog = window.Worklog || {};
       state.metric = {};
       state.common = {};
       state.excluded = W.DEFAULT_EXCLUDED_LANGUAGES.slice();
+      state.excludedModels = [];
       state.showAllCheckpoints = false;
       state.heatmap = "";
+      state.directionFamily = "";
+      state.directionLanguage = "";
       writeHash();
       buildFilters();
       renderAll();
@@ -281,6 +348,17 @@ window.Worklog = window.Worklog || {};
     },
     setHeatmapFamily(family) {
       state.heatmap = family;
+      writeHash();
+      if (snapshot) W.charts.render(snapshot, state);
+    },
+    setDirectionFamily(family) {
+      state.directionFamily = family;
+      state.directionLanguage = "";
+      writeHash();
+      if (snapshot) W.charts.render(snapshot, state);
+    },
+    setDirectionLanguage(language) {
+      state.directionLanguage = language;
       writeHash();
       if (snapshot) W.charts.render(snapshot, state);
     },

@@ -49,6 +49,7 @@ window.Worklog = window.Worklog || {};
   /* A model shown in a task's results: it ran that task, it passes the group
      filter, and (unless Show all is ticked) it is the latest MELT/SMURF step. */
   W.modelVisible = function (snapshot, state, model, task) {
+    if (W.excludedModels(state).includes(model)) return false;
     const kind = snapshot.model_families[model] || "other";
     if (state.modelFamily && kind !== state.modelFamily) return false;
     if (task && !snapshot.slices.some((slice) => slice.model === model && slice.task === task)) return false;
@@ -154,12 +155,21 @@ window.Worklog = window.Worklog || {};
     return mode === "benchmark" ? row.benchmark : W.languageOf(row);
   };
 
-  /* Rows passing the campaign and model-group filters, before the language filter. */
+  /* Models hidden from every chart and table. */
+  W.excludedModels = function (state) {
+    const raw = state ? state.excludedModels : undefined;
+    if (raw === undefined || raw === null) return [];
+    return [...raw];
+  };
+
+  /* Rows passing the campaign, model-group and model filters, before the language filter. */
   W.baseSlices = function (snapshot, state) {
+    const excludedModels = new Set(W.excludedModels(state));
     return snapshot.slices.filter(
       (slice) =>
         (!state.campaign || slice.campaign === state.campaign) &&
-        (!state.modelFamily || snapshot.model_families[slice.model] === state.modelFamily)
+        (!state.modelFamily || snapshot.model_families[slice.model] === state.modelFamily) &&
+        !excludedModels.has(slice.model)
     );
   };
 
