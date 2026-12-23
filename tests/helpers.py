@@ -175,6 +175,7 @@ def run(
     metrics=None,
     pending=(),
     row_id: int | None = None,
+    split: str | None = None,
 ) -> ScannedRun:
     """A ScannedRun with sensible defaults, for store/views tests."""
     return ScannedRun(
@@ -196,6 +197,7 @@ def run(
         log_id=log_id,
         provider=provider,
         lang=lang,
+        split=split,
         metrics={"corpus_bleu": 20.0} if metrics is None else metrics,
         pending=pending,
         row_id=row_id,

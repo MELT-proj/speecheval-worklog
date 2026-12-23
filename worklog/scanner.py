@@ -49,6 +49,7 @@ class ScannedRun:
     log_id: str | None
     provider: str = ""
     lang: str | None = None
+    split: str | None = None
     metrics: dict[str, float] = field(default_factory=dict)
     pending: tuple[str, ...] = ()
     row_id: int | None = None
@@ -202,6 +203,11 @@ def _path_parts(path: Path) -> tuple[str, str, str]:
         slice_id = parts[index + 3] if len(parts) > index + 3 else ""
         return campaign, benchmark, slice_id
     return "", "", ""
+
+
+def campaign_folder(path: Path) -> str:
+    """The direct campaign folder name a log path belongs to."""
+    return _path_parts(Path(path))[0]
 
 
 def scan_run(path: Path) -> ScannedRun | None:

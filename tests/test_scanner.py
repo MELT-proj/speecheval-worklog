@@ -1,4 +1,4 @@
-from worklog.scanner import direction_of, model_family, parse_pair, scan_run
+from worklog.scanner import campaign_folder, direction_of, model_family, parse_pair, scan_run
 
 from .helpers import make_log
 
@@ -167,6 +167,11 @@ def test_list_shaped_post_scorers_that_already_ran(tmp_path):
 def test_non_finite_metrics_are_dropped(tmp_path):
     p = make_log(tmp_path, metrics={"corpus_bleu": float("nan"), "corpus_chrf": float("inf")})
     assert scan_run(p).metrics == {}
+
+
+def test_campaign_folder_from_path(tmp_path):
+    p = make_log(tmp_path / "speechval-canary", slice_id="st-fleurs-de_en")
+    assert campaign_folder(p) == "speechval-canary"
 
 
 def test_legacy_log_without_metadata(tmp_path):

@@ -116,6 +116,32 @@ def test_history_filters_by_benchmark_set(tmp_path):
     assert {r.benchmark for r in s.history(limit=10, exclude_benchmarks=set())} == {"a", "b", "c"}
 
 
+def test_store_scopes_by_resolved_split(tmp_path):
+    s = Store(tmp_path / "w.sqlite")
+    s.sync([
+        run("dev.json", campaign="c-dev", benchmark="a", split="validation"),
+        run("test.json", campaign="c-test", benchmark="b", split="test"),
+        run("legacy.json", campaign="c-legacy", benchmark="test-b", split=None),
+    ])
+    assert [r.path for r in s.winning(split="test")] == ["test.json"]
+    assert [r.path for r in s.winning(split="validation")] == ["dev.json"]
+    assert s.campaigns(split="test") == ["c-test"]
+    assert s.campaigns(split="test", benchmarks={"test-b"}) == ["c-legacy", "c-test"]
+    assert [r.path for r in s.history(split="test", limit=10)] == ["test.json"]
+    assert s.count(split="test") == 1
+    # Rows without a stored split fall back to the benchmark-id split sets.
+    assert [r.path for r in s.winning(split="test", benchmarks={"test-b"})] == [
+        "test.json", "legacy.json"
+    ]
+    assert [r.path for r in s.history(split="test", benchmarks={"test-b"}, limit=10)] == [
+        "legacy.json", "test.json"
+    ]
+    assert s.count(split="test", benchmarks={"test-b"}) == 2
+    assert [r.path for r in s.winning(split="validation", exclude_benchmarks={"test-b"})] == [
+        "dev.json"
+    ]
+
+
 def test_count_filters_by_benchmark_set(tmp_path):
     s = Store(tmp_path / "w.sqlite")
     s.sync(

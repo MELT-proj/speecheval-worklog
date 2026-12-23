@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS runs (
     campaign TEXT, model TEXT, benchmark TEXT, slice TEXT, task TEXT,
     src TEXT, tgt TEXT, status TEXT,
     total_samples INTEGER, completed_samples INTEGER,
-    created TEXT, finished TEXT, log_id TEXT, provider TEXT, lang TEXT
+    created TEXT, finished TEXT, log_id TEXT, provider TEXT, lang TEXT, split TEXT
 );
 CREATE TABLE IF NOT EXISTS metrics (
     run_id INTEGER NOT NULL,
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 _RUN_COLUMNS = (
     "id, path, mtime_ns, size, campaign, model, benchmark, slice, task, src, tgt, status,"
-    " total_samples, completed_samples, created, finished, log_id, provider, lang"
+    " total_samples, completed_samples, created, finished, log_id, provider, lang, split"
 )
 
 
@@ -65,6 +65,20 @@ def _benchmark_clauses(
     return clauses, params
 
 
+def _split_clauses(
+    split: str | None,
+    benchmarks: Collection[str] | None,
+    exclude_benchmarks: Collection[str] | None,
+) -> tuple[list[str], list[str]]:
+    """SQL selecting a resolved split, falling back to benchmark ids for null rows."""
+    if split is None:
+        return [], []
+    fallback, fallback_params = _benchmark_clauses(benchmarks, exclude_benchmarks)
+    if not fallback:
+        return ["split=?"], [split]
+    return [f"(split=? OR (split IS NULL AND {' AND '.join(fallback)}))"], [split, *fallback_params]
+
+
 def open_store(path: Path, *, fallback_dir: Path) -> Store:
     """Open the cache, falling back to ``<fallback_dir>/worklog.sqlite`` when *path* is unusable."""
     try:
@@ -84,8 +98,8 @@ class Store:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
-            if not {"provider", "lang"} <= columns:
-                # Old cache from before the provider column: it is disposable.
+            if not {"provider", "lang", "split"} <= columns:
+                # Old cache from before these columns: it is disposable.
                 conn.executescript("DROP TABLE runs; DROP TABLE metrics;")
                 conn.executescript(_SCHEMA)
 
@@ -117,18 +131,20 @@ class Store:
                     continue
                 conn.execute(
                     "INSERT INTO runs (path, mtime_ns, size, campaign, model, benchmark, slice, task, src, tgt,"
-                    " status, total_samples, completed_samples, created, finished, log_id, provider, lang)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " status, total_samples, completed_samples, created, finished, log_id, provider, lang, split)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size,"
                     " campaign=excluded.campaign, model=excluded.model, benchmark=excluded.benchmark,"
                     " slice=excluded.slice, task=excluded.task, src=excluded.src, tgt=excluded.tgt,"
                     " status=excluded.status, total_samples=excluded.total_samples,"
                     " completed_samples=excluded.completed_samples, created=excluded.created,"
-                    " finished=excluded.finished, log_id=excluded.log_id, provider=excluded.provider, lang=excluded.lang",
+                    " finished=excluded.finished, log_id=excluded.log_id, provider=excluded.provider,"
+                    " lang=excluded.lang, split=excluded.split",
                     (
                         item.path, item.mtime_ns, item.size, item.campaign, item.model, item.benchmark,
                         item.slice, item.task, item.src, item.tgt, item.status, item.total_samples,
-                        item.completed_samples, item.created, item.finished, item.log_id, item.provider, item.lang,
+                        item.completed_samples, item.created, item.finished, item.log_id, item.provider,
+                        item.lang, item.split,
                     ),
                 )
                 run_id = conn.execute("SELECT id FROM runs WHERE path=?", (item.path,)).fetchone()["id"]
@@ -184,11 +200,15 @@ class Store:
         self,
         *,
         status: str | None = None,
+        split: str | None = None,
         benchmarks: Collection[str] | None = None,
         exclude_benchmarks: Collection[str] | None = None,
     ) -> int:
         """Number of cached runs, optionally one status (the KPI uses ``error``) and split."""
-        clauses, params = _benchmark_clauses(benchmarks, exclude_benchmarks)
+        if split is not None:
+            clauses, params = _split_clauses(split, benchmarks, exclude_benchmarks)
+        else:
+            clauses, params = _benchmark_clauses(benchmarks, exclude_benchmarks)
         if status:
             clauses.insert(0, "status=?")
             params.insert(0, status)
@@ -249,6 +269,7 @@ class Store:
             log_id=row["log_id"],
             provider=row["provider"] or "",
             lang=row["lang"],
+            split=row["split"],
             metrics=values,
             pending=pending,
             row_id=row["id"],
@@ -257,7 +278,14 @@ class Store:
     def all(self) -> list[ScannedRun]:
         return self._load(order="path")
 
-    def winning(self, campaign: str | None = None) -> list[ScannedRun]:
+    def winning(
+        self,
+        campaign: str | None = None,
+        *,
+        split: str | None = None,
+        benchmarks: Collection[str] | None = None,
+        exclude_benchmarks: Collection[str] | None = None,
+    ) -> list[ScannedRun]:
         """Newest successful log per slice, optionally scoped to one campaign.
 
         With *campaign* given, duplicate attempts are resolved per
@@ -266,10 +294,16 @@ class Store:
         default "All" view), the newest success per ``(model, benchmark, slice)``
         wins across campaigns so old and new copies are never double-counted.
         """
+        clauses, params = ["status='success'"], []
         if campaign is not None:
-            rows = self._load(where="WHERE status='success' AND campaign=?", params=(campaign,))
-        else:
-            rows = self._load(where="WHERE status='success'")
+            clauses.append("campaign=?")
+            params.append(campaign)
+        if split is not None:
+            split_clauses, split_params = _split_clauses(split, benchmarks, exclude_benchmarks)
+            clauses.extend(split_clauses)
+            params.extend(split_params)
+        where = f"WHERE {' AND '.join(clauses)}"
+        rows = self._load(where=where, params=params)
         winners: dict[tuple[str, ...], ScannedRun] = {}
         for item in rows:
             key = (
@@ -288,11 +322,15 @@ class Store:
     def campaigns(
         self,
         *,
+        split: str | None = None,
         benchmarks: Collection[str] | None = None,
         exclude_benchmarks: Collection[str] | None = None,
     ) -> list[str]:
         """Every distinct non-empty campaign in the cache, optionally split-scoped."""
-        clauses, params = _benchmark_clauses(benchmarks, exclude_benchmarks)
+        if split is not None:
+            clauses, params = _split_clauses(split, benchmarks, exclude_benchmarks)
+        else:
+            clauses, params = _benchmark_clauses(benchmarks, exclude_benchmarks)
         clauses.extend(["campaign IS NOT NULL", "campaign != ''"])
         where = f" WHERE {' AND '.join(clauses)}"
         with self._connect() as conn:
@@ -308,6 +346,7 @@ class Store:
         model: str | None = None,
         benchmark: str | None = None,
         status: str | None = None,
+        split: str | None = None,
         benchmarks: Collection[str] | None = None,
         exclude_benchmarks: Collection[str] | None = None,
         offset: int = 0,
@@ -323,7 +362,10 @@ class Store:
             if value:
                 clauses.append(f"{column}=?")
                 params.append(value)
-        set_clauses, set_params = _benchmark_clauses(benchmarks, exclude_benchmarks)
+        if split is not None:
+            set_clauses, set_params = _split_clauses(split, benchmarks, exclude_benchmarks)
+        else:
+            set_clauses, set_params = _benchmark_clauses(benchmarks, exclude_benchmarks)
         clauses.extend(set_clauses)
         params.extend(set_params)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
