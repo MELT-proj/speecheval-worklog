@@ -84,6 +84,7 @@ network still use an SSH tunnel or an HTTPS reverse proxy.
 | `roots` | directories whose direct children are campaign folders (`<root>/<campaign>/logs/...`) |
 | `include` | campaign-folder globs, e.g. `["speechval-*"]` |
 | `ignore` | path-part globs to skip (`**/smoke-limit*/**`, packs, …) |
+| `campaigns` | optional per-folder overrides: `{folder: glob, campaign?: name, split?: validation\|test}`; first match wins, `dev` aliases `validation`; does not change discovery |
 | `cache` | SQLite path (`${VAR}` and `~` expand) |
 | `port`, `host` | bind address; loopback by default |
 | `interval_seconds` | background rescan period (the page polls every 10 s) |
@@ -112,6 +113,22 @@ model/benchmark/slice across campaigns collapse to the newest success so old and
 new numbers are never double-counted or averaged; selecting a campaign shows
 that campaign's own per-campaign winners. The same scope is available through
 `?campaign=` on `/api/snapshot`, `/api/trends` and `/api/trends/languages`.
+
+Auto-discovery remains the default: matched folders are scanned, campaign names
+come from log metadata (else the folder name), and dev/test split is inferred
+from benchmark ids. An optional `campaigns:` block in `worklog.yaml` overrides
+either per folder without making the list authoritative:
+
+```yaml
+campaigns:
+  - folder: "speechval-cohere"        # fnmatch over the campaign folder name
+    campaign: speechval-cohere        # optional; overrides metadata/folder
+    split: validation                 # optional; validation (or dev) / test
+```
+
+Rules are first-match-wins and only override metadata; `roots`/`include`/`ignore`
+still decide which folders are ingested. Changing a rule bumps the cached
+content so snapshots rebuild without waiting for log files to change.
 
 Each table has its own **metric selector** (BLEU, chrF, spBLEU, MetricX, …),
 and slices whose benchmark is not in `worklog.yaml` are listed under

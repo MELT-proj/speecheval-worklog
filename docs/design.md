@@ -319,6 +319,14 @@ built from every cached campaign, including ones whose models/slices are
 superseded in the default view, so earlier campaigns stay discoverable. Smoke
 runs (`smoke-limit*`, `smoke/`) are ignored by default (configurable).
 
+Optional `campaigns:` rules in `worklog.yaml` override a folder's campaign
+name and/or dev/test split (`validation`/`dev` or `test`) on top of
+auto-discovery. The folder pattern is an fnmatch over the campaign folder name,
+first match wins, and the rule does not include or exclude logs (`roots`,
+`include`, `ignore` still decide discovery). Resolved split is stored with each
+cached row and a rule change rebuilds the cache, so explicit overrides route
+rows to the requested page without changing the log files.
+
 Incremental scan: a stat pass over the roots rebuilds only logs whose
 `(mtime_ns, size)` changed or that are new; deleted logs are removed. A full
 rescan is cheap enough to keep in a background thread every N seconds (default

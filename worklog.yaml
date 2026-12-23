@@ -5,6 +5,16 @@ roots:
   - /mnt/scratch-artemis/giuseppe/melt-data/eval-runs
 include: ["speechval-*"]        # campaign folder globs; "*" for everything
 ignore: ["**/smoke-limit*/**", "**/smoke/**", "**/packs/**"]
+
+# Optional per-folder overrides on top of auto-discovery. `folder` is an fnmatch
+# pattern over the campaign folder name under a root; `campaign` overrides the
+# metadata/folder campaign name, and `split` overrides the benchmark-id dev/test
+# inference (`validation` or `dev`, or `test`). First matching rule wins. Rules
+# do not control discovery: roots/include/ignore still decide what is scanned.
+# campaigns:
+#   - {folder: "speechval-cohere", split: validation}
+#   - {folder: "speechval-example-*", campaign: speechval-example, split: test}
+
 cache: /mnt/scratch-artemis/giuseppe/worklog/worklog.sqlite
 port: 8765
 host: 127.0.0.1                 # --host 0.0.0.0 when the link is shared
