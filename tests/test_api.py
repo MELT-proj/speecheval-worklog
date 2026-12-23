@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from .helpers import make_sample_log, run
+from .helpers import make_log, make_sample_log, run
 
 
 @pytest.fixture
@@ -169,6 +169,42 @@ def test_trends_payload_shape(client, store):
     assert body["lineages"][0]["id"] == "melt/fondue"
     assert body["panels"][0]["family"] == "FLEURS XtoEN"
     assert body["panels"][0]["points"][0]["values"]["corpus_bleu"] == 20.0
+
+
+def test_campaign_folder_override_routes_explicit_split_and_campaign(tmp_path, cfg):
+    from worklog.app import create_app
+    from worklog.config import CampaignRule
+    from worklog.store import Store
+    from worklog.sync import sync_store
+
+    make_log(
+        tmp_path / "speechval-explicit",
+        campaign="speechval-explicit",
+        model="fondue-step-3000",
+        eval_model="melt/fondue-step-3000",
+        benchmark="covost2-dev",
+        slice_id="st-covost2-de_en",
+        metrics={"corpus_bleu": 20.0},
+    )
+    scoped = dataclasses.replace(
+        cfg,
+        roots=(tmp_path,),
+        include=("speechval-*",),
+        cache=tmp_path / "w.sqlite",
+        campaigns=(CampaignRule("speechval-explicit", campaign="speechval-overridden", split="test"),),
+    )
+    store = Store(scoped.cache)
+    sync_store(scoped, store)
+    client = create_app(scoped, store).test_client()
+
+    test_snap = client.get("/api/snapshot?split=test").get_json()
+    assert test_snap["filters"]["campaigns"] == ["speechval-overridden"]
+    assert len(test_snap["slices"]) == 1
+    row = test_snap["slices"][0]
+    assert (row["campaign"], row["family"]) == ("speechval-overridden", "CoVoST2 XtoEN")
+    cell = next(c for c in test_snap["matrix"]["st"]["cells"] if c["family"] == "CoVoST2 XtoEN")
+    assert cell["value"] == 20.0
+    assert client.get("/api/snapshot?split=validation").get_json()["slices"] == []
 
 
 def test_trends_campaign_scope_keeps_same_lineage_and_step_retrievable(client, store):

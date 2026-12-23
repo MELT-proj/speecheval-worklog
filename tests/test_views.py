@@ -203,6 +203,19 @@ def test_snapshot_campaign_choices_include_campaigns_without_a_current_winner(cf
     assert [row["campaign"] for row in snap["slices"]] == ["speechval-new"]
 
 
+def test_explicit_split_override_still_matches_its_family_column(cfg):
+    run_with_split = run(
+        model="fondue-step-1000", benchmark="covost2-dev", slice="st-covost2-de_en",
+        metrics={"corpus_bleu": 20.0}, split="test",
+    )  # fmt: skip
+    payload = build_snapshot(cfg, [run_with_split], [], "v", "now", split="test")
+    assert payload["slices"][0]["family"] == "CoVoST2 XtoEN"
+    cell = next(
+        cell for cell in payload["matrix"]["st"]["cells"] if cell["family"] == "CoVoST2 XtoEN"
+    )
+    assert cell["value"] == 20.0
+
+
 def test_match_family_per_split(cfg):
     assert match_family(cfg.families, "covost2-test", "st", "xen", split="test").name == "CoVoST2 XtoEN"
     assert match_family(cfg.families, "covost2-test", "st", "xen", split="validation") is None

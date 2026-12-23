@@ -230,6 +230,28 @@ def test_undefined_trend_metric_falls_back_to_the_headline(cfg):
     assert build_trends(broken, [])["tasks"]["st"]["metric"] == "metricx"
 
 
+def test_trends_ignores_resolved_test_split_but_accepts_validation_override(cfg):
+    common = {
+        "model": "fondue-step-3000",
+        "provider": "melt/fondue-step-3000",
+        "slice": "st-covost2-de_en",
+        "task": "st",
+        "src": "de",
+        "tgt": "en",
+        "metrics": {"corpus_bleu": 20.0},
+    }
+    test_only = run(
+        "t.json", benchmark="covost2-dev", split="test", **common
+    )
+    assert build_trends(cfg, [test_only])["panels"] == []
+
+    validation_override = run(
+        "v.json", benchmark="covost2-test", split="validation", **common
+    )
+    payload = build_trends(cfg, [validation_override])
+    assert payload["panels"][0]["family"] == "CoVoST2 XtoEN"
+
+
 def test_trends_ignores_test_benchmarks(cfg):
     def covost(step, benchmark, target):
         return run(

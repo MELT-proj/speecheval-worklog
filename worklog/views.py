@@ -117,15 +117,22 @@ def match_family(
     benchmark: str,
     task: str,
     direction: str | None,
-    split: str = "validation",
+    split: str | None = "validation",
 ) -> Family | None:
     """The configured column a slice belongs to, or ``None`` if unclassified.
 
-    A validation view matches ``family.benchmarks``; the test view matches
+    A validation view matches ``family.benchmarks``, the test view matches
     ``family.test_benchmarks``, so one benchmark id belongs to exactly one view.
+    ``split=None`` matches the union, used when a run carries an explicit
+    resolved split override.
     """
     for family in families:
-        ids = family.test_benchmarks if split == "test" else family.benchmarks
+        if split == "test":
+            ids = family.test_benchmarks
+        elif split == "validation":
+            ids = family.benchmarks
+        else:
+            ids = family.benchmarks + family.test_benchmarks
         if family.task != _task_key(task) or benchmark not in ids:
             continue
         if family.direction is None or family.direction == direction:
@@ -133,8 +140,13 @@ def match_family(
     return None
 
 
-def family_of(config: Config, run: ScannedRun, split: str = "validation") -> Family | None:
+def family_of(config: Config, run: ScannedRun, split: str | None = "validation") -> Family | None:
     return match_family(config.families, run.benchmark, run.task, direction_of(run.src, run.tgt), split)
+
+
+def family_for_run(config: Config, run: ScannedRun, split: str) -> Family | None:
+    """Family matching for one run; resolved splits search both split id lists."""
+    return family_of(config, run, None if run.split is not None else split)
 
 
 def aggregate(values: Sequence[tuple[float, int]], kind: str) -> float | None:
@@ -149,7 +161,7 @@ def aggregate(values: Sequence[tuple[float, int]], kind: str) -> float | None:
 
 
 def _slice_row(config: Config, run: ScannedRun, split: str = "validation") -> dict:
-    family = family_of(config, run, split)
+    family = family_for_run(config, run, split)
     return {
         "id": f"{run.model}|{run.benchmark}|{run.slice}",
         "run_id": run.row_id,
@@ -257,7 +269,7 @@ def build_snapshot(
     models = sorted(providers, key=lambda model: _model_sort_key(model, model_groups[model]))
     slices_by_family: dict[str, list[ScannedRun]] = {}
     for run in runs:
-        family = family_of(config, run, split)
+        family = family_for_run(config, run, split)
         if family is not None:
             slices_by_family.setdefault(family.name, []).append(run)
 

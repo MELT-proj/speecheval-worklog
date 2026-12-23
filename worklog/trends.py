@@ -58,8 +58,17 @@ def _lineage_of(config: Config, model: str, group: str, base: str) -> LineageRef
     return LineageRef(f"{group}/{base}", f"{label} · {base}", group)
 
 
-def _scoped_runs(runs: Sequence[ScannedRun], campaign: str | None) -> list[ScannedRun]:
-    """Runs for one campaign, or the unscoped default winners per model/slice.
+def _in_validation(config: Config, run: ScannedRun) -> bool:
+    """Whether a run belongs in validation/trends analysis."""
+    if run.split is not None:
+        return run.split == "validation"
+    return run.benchmark not in config.test_benchmarks
+
+
+def _scoped_runs(
+    config: Config, runs: Sequence[ScannedRun], campaign: str | None
+) -> list[ScannedRun]:
+    """Validation runs for one campaign, or the unscoped default winners per model/slice.
 
     The unscoped "All" view keeps the newest success per ``(model, benchmark,
     slice)`` across campaigns, so old and new copies of the same evaluation are
@@ -67,10 +76,12 @@ def _scoped_runs(runs: Sequence[ScannedRun], campaign: str | None) -> list[Scann
     its own per-campaign winners.
     """
     if campaign is not None:
-        return [run for run in runs if run.campaign == campaign]
+        return [
+            run for run in runs if run.campaign == campaign and _in_validation(config, run)
+        ]
     winners: dict[tuple[str, str, str], ScannedRun] = {}
     for run in runs:
-        if run.status != "success":
+        if run.status != "success" or not _in_validation(config, run):
             continue
         key = (run.model, run.benchmark, run.slice)
         current = winners.get(key)
@@ -95,12 +106,12 @@ def fold_runs(
     """
     winners: dict[tuple[str, str, str, str, int], TrendRecord] = {}
     for raw in runs:
-        if raw.status != "success":
+        if raw.status != "success" or not _in_validation(config, raw):
             continue
         if campaign is not None and raw.campaign != campaign:
             continue
         for run in expand_grouped_languages(raw):
-            family = family_of(config, run)
+            family = family_of(config, run, None if run.split is not None else "validation")
             step, base = step_of(run.model)
             if family is None or step is None:
                 continue
@@ -131,7 +142,7 @@ def build_trends(
     campaign: str | None = None,
 ) -> dict:
     """The whole trends payload: lineages, task metrics, panels and checkpoints."""
-    records = fold_runs(config, _scoped_runs(runs, campaign), campaign=campaign)
+    records = fold_runs(config, _scoped_runs(config, runs, campaign), campaign=campaign)
     lineages: dict[str, dict] = {}
     for record in records:
         entry = lineages.setdefault(
@@ -293,7 +304,7 @@ def build_languages(
     """Per-language series plus worst-now and regression/onset lists, or ``None``."""
     family_rule = next((item for item in config.families if item.name == family), None)
     metric_rule = config.metrics.get(metric)
-    scoped = _scoped_runs(runs, campaign)
+    scoped = _scoped_runs(config, runs, campaign)
     lineage_ids = {item["id"] for item in build_trends(config, scoped, campaign=campaign)["lineages"]}
     if family_rule is None or metric_rule is None or lineage not in lineage_ids:
         return None

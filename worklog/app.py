@@ -84,20 +84,20 @@ def create_app(
         """The payload for one split and optional campaign scope."""
         test_ids = config.test_benchmarks
         if split == "test":
-            feed = store.history(limit=50, benchmarks=test_ids)
-            failed = store.count(status="error", benchmarks=test_ids)
-            campaigns = store.campaigns(benchmarks=test_ids)
+            scope = {"benchmarks": test_ids}
+            columnless = config.columnless_test_benchmarks
         else:
-            feed = store.history(limit=50, exclude_benchmarks=test_ids)
-            failed = store.count(status="error", exclude_benchmarks=test_ids)
-            campaigns = store.campaigns(exclude_benchmarks=test_ids)
+            scope = {"exclude_benchmarks": test_ids}
+            columnless = frozenset()
+        feed = store.history(limit=50, split=split, **scope)
+        failed = store.count(status="error", split=split, **scope)
+        campaigns = store.campaigns(split=split, **scope)
         # Feed-only ids (no matrix column) stay out of the slices/matrix input;
         # they still reach the page through the feed window above.
-        columnless = config.columnless_test_benchmarks if split == "test" else frozenset()
         runs = [
-            run for run in store.winning(campaign=campaign)
-            if (run.benchmark in test_ids) == (split == "test") and run.benchmark not in columnless
-        ]  # fmt: skip
+            run for run in store.winning(campaign=campaign, split=split, **scope)
+            if run.benchmark not in columnless
+        ]
         return build_snapshot(
             config, runs, feed, store.version(), _now(),
             failed=failed,
@@ -140,13 +140,21 @@ def create_app(
             return "", 204
         campaign = request.args.get("campaign") or None
         payload = build_trends(
-            config, store.winning(campaign=campaign), campaign=campaign
+            config,
+            store.winning(
+                campaign=campaign,
+                split="validation",
+                exclude_benchmarks=config.test_benchmarks,
+            ),
+            campaign=campaign,
         )
         payload.update(
             version=store.version(),
             generated_at=_now(),
             campaign=campaign or "",
-            campaigns=store.campaigns(exclude_benchmarks=config.test_benchmarks),
+            campaigns=store.campaigns(
+                split="validation", exclude_benchmarks=config.test_benchmarks
+            ),
         )
         return jsonify(payload)
 
@@ -158,7 +166,11 @@ def create_app(
         campaign = request.args.get("campaign") or None
         payload = build_languages(
             config,
-            store.winning(campaign=campaign),
+            store.winning(
+                campaign=campaign,
+                split="validation",
+                exclude_benchmarks=config.test_benchmarks,
+            ),
             family=request.args.get("family", ""),
             lineage=request.args.get("lineage", ""),
             metric=request.args.get("metric", ""),
