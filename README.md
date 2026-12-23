@@ -104,6 +104,15 @@ a new benchmark: add its `melteval_benchmark` id to a family's `benchmarks` (and
 set `direction: xen|enx` if one benchmark carries both directions, as
 EuroparlST does). No code change.
 
+Campaigns are distinct evaluation revisions, not retries of one another. Within
+one campaign the newest successful log per `(campaign, model, benchmark, slice)`
+wins; every campaign stays in the campaign selector even when a newer campaign
+reuses its model names. With **All** selected, duplicate copies of the same
+model/benchmark/slice across campaigns collapse to the newest success so old and
+new numbers are never double-counted or averaged; selecting a campaign shows
+that campaign's own per-campaign winners. The same scope is available through
+`?campaign=` on `/api/snapshot`, `/api/trends` and `/api/trends/languages`.
+
 Each table has its own **metric selector** (BLEU, chrF, spBLEU, MetricX, …),
 and slices whose benchmark is not in `worklog.yaml` are listed under
 **Unclassified** with their log path instead of vanishing.
@@ -133,6 +142,10 @@ lands on one line. Campaign renames therefore do not move a line; a model-name
 rename is absorbed by adding a pattern to the existing entry, and an unmatched
 lineage still appears with a derived label. Bare `step-108000` names fold into a
 single `step` base, while `eurollm-speech-16n-step-…` stays its own lineage.
+The **Campaign** selector scopes the page (and its Languages tab) to one
+campaign; **All** uses the same newest-success-per-model/slice default as the
+results page, while an explicit campaign shows that campaign's own numbers even
+when another campaign reuses the same model names, lineage ids and steps.
 
 The page shows one line per lineage over checkpoint steps, one panel per
 benchmark family, grouped by task, with best and worst points marked in each

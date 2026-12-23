@@ -1,9 +1,11 @@
 """SQLite cache of scanned logs.
 
 Keyed by path plus ``(mtime_ns, size)``: a rescan rewrites only what changed and
-deletes rows whose log disappeared. The duplicate policy mirrors
-``scripts/evaluate.py``: the newest successful log wins a slice, and errors stay
-in history so the feed can show them.
+deletes rows whose log disappeared. Duplicate policy: within a campaign the
+newest successful log wins a ``(campaign, model, benchmark, slice)``; campaigns
+are distinct evaluation revisions, so the unscoped "All" view collapses only
+across campaigns to the newest success per ``(model, benchmark, slice)``.
+Errors stay in history so the feed can show them and never shadow a success.
 """
 
 from __future__ import annotations
@@ -255,11 +257,26 @@ class Store:
     def all(self) -> list[ScannedRun]:
         return self._load(order="path")
 
-    def winning(self) -> list[ScannedRun]:
-        """Newest successful log per (model, benchmark, slice), mirroring evaluate.py."""
-        winners: dict[tuple[str, str, str], ScannedRun] = {}
-        for item in self._load(where="WHERE status='success'"):
-            key = (item.model, item.benchmark, item.slice)
+    def winning(self, campaign: str | None = None) -> list[ScannedRun]:
+        """Newest successful log per slice, optionally scoped to one campaign.
+
+        With *campaign* given, duplicate attempts are resolved per
+        ``(campaign, model, benchmark, slice)``, so two campaigns that reuse the
+        same model/slice names each keep their own winner. With no campaign (the
+        default "All" view), the newest success per ``(model, benchmark, slice)``
+        wins across campaigns so old and new copies are never double-counted.
+        """
+        if campaign is not None:
+            rows = self._load(where="WHERE status='success' AND campaign=?", params=(campaign,))
+        else:
+            rows = self._load(where="WHERE status='success'")
+        winners: dict[tuple[str, ...], ScannedRun] = {}
+        for item in rows:
+            key = (
+                (item.campaign, item.model, item.benchmark, item.slice)
+                if campaign is not None
+                else (item.model, item.benchmark, item.slice)
+            )
             current = winners.get(key)
             if current is None or ((item.created or ""), item.mtime_ns) > (
                 (current.created or ""),
@@ -267,6 +284,22 @@ class Store:
             ):
                 winners[key] = item
         return sorted(winners.values(), key=lambda r: (r.model, r.benchmark, r.slice))
+
+    def campaigns(
+        self,
+        *,
+        benchmarks: Collection[str] | None = None,
+        exclude_benchmarks: Collection[str] | None = None,
+    ) -> list[str]:
+        """Every distinct non-empty campaign in the cache, optionally split-scoped."""
+        clauses, params = _benchmark_clauses(benchmarks, exclude_benchmarks)
+        clauses.extend(["campaign IS NOT NULL", "campaign != ''"])
+        where = f" WHERE {' AND '.join(clauses)}"
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT campaign FROM runs{where} ORDER BY campaign", params
+            ).fetchall()
+        return [row["campaign"] for row in rows]
 
     def history(
         self,

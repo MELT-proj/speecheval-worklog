@@ -120,6 +120,42 @@ def test_inspector_errors_are_typed(isolated_client, store, tmp_path):
     assert isolated_client.get("/api/run/9999/overview").status_code == 404
 
 
+def test_snapshot_campaigns_are_distinct_and_selectable(client, store):
+    old = "speechval-fondue-anneal-synth"
+    new = "speechval-fondue-anneal-synth-legacyfix"
+    model = "fondue-anneal-synth-step-67000"
+    store.sync([
+        run("old.json", campaign=old, model=model,
+            created="2026-11-20T10:00:00+00:00", metrics={"corpus_bleu": 20.0}),
+        run("new.json", campaign=new, model=model,
+            created="2026-11-21T10:00:00+00:00", metrics={"corpus_bleu": 30.0}),
+    ])  # fmt: skip
+
+    def bleu_cell(body):
+        return next(
+            cell for cell in body["matrix"]["st"]["cells"] if cell["family"] == "FLEURS XtoEN"
+        )["value"]
+
+    default = client.get("/api/snapshot").get_json()
+    assert default["filters"]["campaigns"] == [old, new]
+    assert len(default["slices"]) == 1
+    assert default["slices"][0]["campaign"] == new
+    assert default["slices"][0]["metrics"]["corpus_bleu"] == 30.0
+    assert bleu_cell(default) == 30.0
+
+    old_snap = client.get("/api/snapshot", query_string={"campaign": old}).get_json()
+    assert old_snap["filters"]["campaigns"] == [old, new]
+    assert len(old_snap["slices"]) == 1
+    assert old_snap["slices"][0]["campaign"] == old
+    assert old_snap["slices"][0]["metrics"]["corpus_bleu"] == 20.0
+    assert bleu_cell(old_snap) == 20.0
+
+    new_snap = client.get("/api/snapshot", query_string={"campaign": new}).get_json()
+    assert new_snap["slices"][0]["campaign"] == new
+    assert new_snap["slices"][0]["metrics"]["corpus_bleu"] == 30.0
+    assert bleu_cell(new_snap) == 30.0
+
+
 def test_trends_payload_shape(client, store):
     store.sync([
         run("a.json", model="fondue-step-3000", provider="melt/fondue-step-3000",
@@ -127,11 +163,64 @@ def test_trends_payload_shape(client, store):
     ])
     body = client.get("/api/trends").get_json()
     assert set(body) == {
-        "version", "generated_at", "aggregate", "lineages", "tasks", "panels", "checkpoints",
+        "version", "generated_at", "aggregate", "campaign", "campaigns",
+        "lineages", "tasks", "panels", "checkpoints",
     }
     assert body["lineages"][0]["id"] == "melt/fondue"
     assert body["panels"][0]["family"] == "FLEURS XtoEN"
     assert body["panels"][0]["points"][0]["values"]["corpus_bleu"] == 20.0
+
+
+def test_trends_campaign_scope_keeps_same_lineage_and_step_retrievable(client, store):
+    old = "speechval-fondue-anneal-synth"
+    new = "speechval-fondue-anneal-synth-legacyfix"
+    model = "fondue-anneal-synth-step-61000"
+    store.sync([
+        run("old.json", campaign=old, model=model, provider=f"melt/{model}",
+            created="2026-11-20T10:00:00+00:00", metrics={"corpus_bleu": 20.0}),
+        run("new.json", campaign=new, model=model, provider=f"melt/{model}",
+            created="2026-11-21T10:00:00+00:00", metrics={"corpus_bleu": 30.0}),
+    ])  # fmt: skip
+
+    def point_value(body):
+        panel = next(panel for panel in body["panels"] if panel["family"] == "FLEURS XtoEN")
+        point = next(
+            point for point in panel["points"]
+            if point["lineage"] == "melt/fondue-anneal-synth" and point["step"] == 61000
+        )
+        return point["values"]["corpus_bleu"]
+
+    default = client.get("/api/trends").get_json()
+    assert default["campaign"] == ""
+    assert default["campaigns"] == [old, new]
+    assert point_value(default) == 30.0
+
+    old_body = client.get("/api/trends", query_string={"campaign": old}).get_json()
+    assert old_body["campaign"] == old
+    assert old_body["campaigns"] == [old, new]
+    assert point_value(old_body) == 20.0
+
+    new_body = client.get("/api/trends", query_string={"campaign": new}).get_json()
+    assert new_body["campaign"] == new
+    assert point_value(new_body) == 30.0
+
+    def language_value(campaign):
+        query = {
+            "family": "FLEURS XtoEN",
+            "lineage": "melt/fondue-anneal-synth",
+            "metric": "corpus_bleu",
+        }
+        if campaign:
+            query["campaign"] = campaign
+        body = client.get("/api/trends/languages", query_string=query).get_json()
+        return next(
+            point["value"] for point in body["points"]
+            if point["step"] == 61000 and point["lang"] == "de"
+        )
+
+    assert language_value("") == 30.0
+    assert language_value(old) == 20.0
+    assert language_value(new) == 30.0
 
 
 def test_trends_version_match_is_204(client, store):

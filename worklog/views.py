@@ -242,10 +242,16 @@ def build_snapshot(
     failed: int | None = None,
     warnings: int = 0,
     split: str = "validation",
+    campaigns: Sequence[str] | None = None,
 ) -> dict:
     """The whole view payload: slices, server-side matrix, filters, KPIs and feed."""
     runs = [part for run in runs for part in expand_grouped_languages(run)]
     slices = [_slice_row(config, run, split) for run in runs]
+    all_campaigns = (
+        sorted(set(campaigns))
+        if campaigns is not None
+        else sorted({row["campaign"] for row in slices})
+    )
     providers = {run.model: (run.provider or run.model) for run in runs}
     model_groups = {model: model_family(provider) for model, provider in providers.items()}
     models = sorted(providers, key=lambda model: _model_sort_key(model, model_groups[model]))
@@ -308,7 +314,7 @@ def build_snapshot(
             "warnings": warnings,
         },
         "filters": {
-            "campaigns": sorted({row["campaign"] for row in slices}),
+            "campaigns": all_campaigns,
             "models": models,
             "families": [family.name for family in config.families],
             "languages": languages,

@@ -408,6 +408,65 @@ def test_latest_checkpoint_is_scoped_to_the_selected_campaign(tmp_path):
         server.shutdown()
 
 
+def test_campaign_filter_switches_between_same_named_models(tmp_path):
+    old = "speechval-fondue-anneal-synth"
+    new = "speechval-fondue-anneal-synth-legacyfix"
+    model = "fondue-anneal-synth-step-67000"
+    for campaign, bleu, created in [
+        (old, 20.0, "2026-11-20T10:00:00+00:00"),
+        (new, 30.0, "2026-11-21T10:00:00+00:00"),
+    ]:
+        make_log(
+            tmp_path,
+            campaign=campaign,
+            model=model,
+            eval_model=f"melt/{model}",
+            benchmark="fleurs24-st-xen-dev",
+            slice_id="st-fleurs-de_en",
+            metrics={"corpus_bleu": bleu},
+            created=created,
+        )
+    cfg = load_config(overrides={"roots": [str(tmp_path)], "include": ["*"], "cache": str(tmp_path / "w.sqlite")})
+    store = Store(cfg.cache)
+    store.sync([row for path in iter_log_paths(cfg) if (row := scan_run(path))])
+    server = make_server("127.0.0.1", 0, create_app(cfg, store))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": 1500, "height": 1200})
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            page.wait_for_selector("#filter-campaign")
+            options = page.locator("#filter-campaign option").all_inner_texts()
+            assert "All" in options
+            assert old in options and new in options
+            page.wait_for_function("() => document.querySelector('#matrix').innerText.includes('30.00')")
+            assert "20.00" not in page.inner_text("#matrix")
+
+            page.select_option("#filter-campaign", old)
+            page.wait_for_function("() => document.querySelector('#matrix').innerText.includes('20.00')")
+            assert "30.00" not in page.inner_text("#matrix")
+            page.wait_for_selector("#heatmap canvas")
+            heat = page.evaluate(
+                """() => {
+                     const el = document.getElementById('heatmap');
+                     return echarts.getInstanceByDom(el).getOption().series[0].data[0].value[2];
+                   }"""
+            )
+            assert heat == 20.0
+            page.locator(".cell:not(.empty)").first.click()
+            page.wait_for_selector("#modal[open]")
+            assert "20.00" in page.inner_text("#modal-body")
+            page.click("#modal-close")
+
+            page.select_option("#filter-campaign", new)
+            page.wait_for_function("() => document.querySelector('#matrix').innerText.includes('30.00')")
+            assert "20.00" not in page.inner_text("#matrix")
+            browser.close()
+    finally:
+        server.shutdown()
+
+
 def test_heatmap_points_to_show_all_when_only_hidden_checkpoints_ran(tmp_path):
     make_log(
         tmp_path,
@@ -1102,6 +1161,70 @@ def test_trends_page_renders_panels_and_one_line_per_lineage(trends_server):
         assert option["xAxis"][0]["type"] == "value"
         assert option["xAxis"][0]["name"] == "Progress (%)"
         browser.close()
+
+
+def test_trends_campaign_filter_switches_same_named_lineage(tmp_path):
+    old = "speechval-fondue-anneal-synth"
+    new = "speechval-fondue-anneal-synth-legacyfix"
+    model = "fondue-anneal-synth-step-61000"
+    for campaign, metricx, created in [
+        (old, 0.20, "2026-11-20T10:00:00+00:00"),
+        (new, 0.30, "2026-11-21T10:00:00+00:00"),
+    ]:
+        make_log(
+            tmp_path,
+            campaign=campaign,
+            model=model,
+            eval_model=f"melt/{model}",
+            benchmark="fleurs24-st-xen-dev",
+            slice_id="st-fleurs-de_en",
+            metrics={"corpus_bleu": metricx * 100, "metricx": metricx},
+            created=created,
+        )
+    cfg = load_config(overrides={"roots": [str(tmp_path)], "include": ["*"], "cache": str(tmp_path / "w.sqlite")})
+    store = Store(cfg.cache)
+    store.sync([row for path in iter_log_paths(cfg) if (row := scan_run(path))])
+    server = make_server("127.0.0.1", 0, create_app(cfg, store))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": 1500, "height": 1200})
+            page.goto(f"http://127.0.0.1:{server.server_port}/trends")
+            page.wait_for_selector(".trend-panel")
+            page.wait_for_selector("#trend-campaign")
+            options = page.locator("#trend-campaign option").all_inner_texts()
+            assert "All" in options
+            assert old in options and new in options
+
+            def panel_value():
+                return page.evaluate(
+                    """() => {
+                         const el = document.querySelector('.trend-panel[data-family="FLEURS XtoEN"] .trend-chart');
+                         return echarts.getInstanceByDom(el).getOption().series[0].data[0][1];
+                       }"""
+                )
+
+            assert panel_value() == 0.30
+            page.select_option("#trend-campaign", old)
+            page.wait_for_function(
+                """() => {
+                     const el = document.querySelector('.trend-panel[data-family="FLEURS XtoEN"] .trend-chart');
+                     return el && echarts.getInstanceByDom(el).getOption().series[0].data[0][1] === 0.2;
+                   }"""
+            )
+            assert panel_value() == 0.20
+            page.select_option("#trend-campaign", new)
+            page.wait_for_function(
+                """() => {
+                     const el = document.querySelector('.trend-panel[data-family="FLEURS XtoEN"] .trend-chart');
+                     return el && echarts.getInstanceByDom(el).getOption().series[0].data[0][1] === 0.3;
+                   }"""
+            )
+            assert panel_value() == 0.30
+            browser.close()
+    finally:
+        server.shutdown()
 
 
 def _trend_panel_option(page, family):

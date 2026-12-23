@@ -39,14 +39,52 @@ def test_count_by_status(tmp_path):
     assert s.count() == 3
 
 
-def test_same_slice_in_two_campaigns_is_one_winner(tmp_path):
+def test_same_slice_in_two_campaigns_is_campaign_scoped(tmp_path):
     s = Store(tmp_path / "w.sqlite")
     s.sync([
         run("a.json", campaign="campaign-a", created="2026-11-12T09:00:00", metrics={"corpus_bleu": 20.0}),
         run("b.json", campaign="campaign-b", created="2026-11-12T10:00:00", metrics={"corpus_bleu": 24.0}),
     ])
+    assert s.campaigns() == ["campaign-a", "campaign-b"]
+    old = s.winning(campaign="campaign-a")
+    assert len(old) == 1 and old[0].campaign == "campaign-a"
+    assert old[0].metrics["corpus_bleu"] == 20.0
+    new = s.winning(campaign="campaign-b")
+    assert len(new) == 1 and new[0].campaign == "campaign-b"
+    assert new[0].metrics["corpus_bleu"] == 24.0
+    # The unscoped "All" view keeps one copy: the newest success per model/slice.
     win = s.winning()
     assert len(win) == 1 and win[0].campaign == "campaign-b"
+    assert win[0].metrics["corpus_bleu"] == 24.0
+
+
+def test_campaign_winners_dedupe_within_campaign_and_ignore_errors(tmp_path):
+    s = Store(tmp_path / "w.sqlite")
+    s.sync([
+        run("old.json", campaign="campaign-a", created="2026-11-12T09:00:00",
+            metrics={"corpus_bleu": 20.0}),
+        run("new.json", campaign="campaign-a", created="2026-11-12T10:00:00",
+            metrics={"corpus_bleu": 24.0}),
+        run("err.json", campaign="campaign-a", created="2026-11-12T11:00:00",
+            status="error", metrics={}),
+    ])  # fmt: skip
+    win = s.winning(campaign="campaign-a")
+    assert len(win) == 1 and win[0].path == "new.json"
+    assert win[0].metrics["corpus_bleu"] == 24.0
+    assert [r.status for r in s.history(campaign="campaign-a", limit=10)] == [
+        "error", "success", "success",
+    ]
+
+
+def test_campaigns_can_be_scoped_by_benchmark_set(tmp_path):
+    s = Store(tmp_path / "w.sqlite")
+    s.sync([
+        run("v.json", campaign="campaign-val", benchmark="a"),
+        run("t.json", campaign="campaign-test", benchmark="b"),
+    ])
+    assert s.campaigns(benchmarks={"a"}) == ["campaign-val"]
+    assert s.campaigns(exclude_benchmarks={"a"}) == ["campaign-test"]
+    assert s.campaigns(benchmarks=set()) == []
 
 
 def test_newest_breaks_created_ties_on_mtime(tmp_path):

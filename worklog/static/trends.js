@@ -9,7 +9,9 @@ window.Worklog = window.Worklog || {};
   let lastLanguages = null;
   let languageTimer = null;
   let syncingZoom = false;
+  let loadSequence = 0;
   const state = {
+    campaign: "",
     lineages: null,
     task: "",
     metrics: {},
@@ -64,6 +66,7 @@ window.Worklog = window.Worklog || {};
 
   function readHash() {
     const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+    state.campaign = params.get("campaign") || "";
     const lineages = params.get("lineages");
     state.lineages = lineages ? (lineages === "none" ? [] : lineages.split(",").filter(Boolean)) : null;
     state.task = params.get("task") || "";
@@ -81,6 +84,7 @@ window.Worklog = window.Worklog || {};
 
   function writeHash() {
     const params = new URLSearchParams();
+    if (state.campaign) params.set("campaign", state.campaign);
     if (state.lineages) {
       params.set("lineages", state.lineages.length ? state.lineages.join(",") : "none");
     }
@@ -98,6 +102,32 @@ window.Worklog = window.Worklog || {};
     }
     const hash = params.toString();
     history.replaceState(null, "", hash ? `#${hash}` : location.pathname + location.search);
+  }
+
+  function renderCampaignSelect() {
+    const select = document.getElementById("trend-campaign");
+    if (!select) return;
+    select.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "All";
+    select.appendChild(all);
+    for (const campaign of snapshot.campaigns || []) {
+      const option = document.createElement("option");
+      option.value = campaign;
+      option.textContent = campaign;
+      select.appendChild(option);
+    }
+    select.value = state.campaign;
+    select.onchange = async () => {
+      state.campaign = select.value;
+      writeHash();
+      try {
+        await load();
+      } catch (error) {
+        document.getElementById("statusline").textContent = `refresh failed: ${error.message}`;
+      }
+    };
   }
 
   function renderLineageToggles() {
@@ -801,6 +831,7 @@ window.Worklog = window.Worklog || {};
       threshold: String(threshold),
       n: String(n),
     });
+    if (state.campaign) query.set("campaign", state.campaign);
     try {
       const response = await fetch(`/api/trends/languages?${query.toString()}`, { cache: "no-store" });
       if (response.status === 401) {
@@ -846,6 +877,7 @@ window.Worklog = window.Worklog || {};
 
   function render() {
     if (!snapshot) return;
+    renderCampaignSelect();
     renderLineageToggles();
     renderTaskSelect();
     renderMetricSelects();
@@ -860,7 +892,12 @@ window.Worklog = window.Worklog || {};
   }
 
   async function load(version) {
-    const url = version ? `/api/trends?version=${encodeURIComponent(version)}` : "/api/trends";
+    const sequence = ++loadSequence;
+    const params = new URLSearchParams();
+    if (state.campaign) params.set("campaign", state.campaign);
+    if (version) params.set("version", version);
+    const query = params.toString();
+    const url = query ? `/api/trends?${query}` : "/api/trends";
     const response = await fetch(url, { cache: "no-store" });
     if (response.status === 401) {
       W.loginRedirect();
@@ -868,7 +905,9 @@ window.Worklog = window.Worklog || {};
     }
     if (response.status === 204) return false;
     if (!response.ok) throw new Error(`trends: HTTP ${response.status}`);
-    snapshot = await response.json();
+    const payload = await response.json();
+    if (sequence !== loadSequence) return false;
+    snapshot = payload;
     render();
     return true;
   }

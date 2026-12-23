@@ -80,20 +80,22 @@ def create_app(
         """The run's digest from the sidecar cache; raises DigestError typed as HTTP."""
         return load_digest(row.path, row.mtime_ns, row.size, samples_dir, config.roots)
 
-    def snapshot(split: str = "validation") -> dict:
-        """The payload for one split: its winning runs, its feed window and its error count."""
+    def snapshot(split: str = "validation", campaign: str | None = None) -> dict:
+        """The payload for one split and optional campaign scope."""
         test_ids = config.test_benchmarks
         if split == "test":
             feed = store.history(limit=50, benchmarks=test_ids)
             failed = store.count(status="error", benchmarks=test_ids)
+            campaigns = store.campaigns(benchmarks=test_ids)
         else:
             feed = store.history(limit=50, exclude_benchmarks=test_ids)
             failed = store.count(status="error", exclude_benchmarks=test_ids)
+            campaigns = store.campaigns(exclude_benchmarks=test_ids)
         # Feed-only ids (no matrix column) stay out of the slices/matrix input;
         # they still reach the page through the feed window above.
         columnless = config.columnless_test_benchmarks if split == "test" else frozenset()
         runs = [
-            run for run in store.winning()
+            run for run in store.winning(campaign=campaign)
             if (run.benchmark in test_ids) == (split == "test") and run.benchmark not in columnless
         ]  # fmt: skip
         return build_snapshot(
@@ -101,6 +103,7 @@ def create_app(
             failed=failed,
             warnings=int(store.get_meta("warnings") or 0),
             split=split,
+            campaigns=campaigns,
         )
 
     @app.get("/")
@@ -124,18 +127,27 @@ def create_app(
         split = request.args.get("split", "validation")
         if split not in {"validation", "test"}:
             return jsonify({"error": f"unknown split {split!r}"}), 400
+        campaign = request.args.get("campaign") or None
         version = request.args.get("version")
         if version and version == store.version():
             return "", 204
-        return jsonify(snapshot(split))
+        return jsonify(snapshot(split, campaign))
 
     @app.get("/api/trends")
     def api_trends():
         version = request.args.get("version")
         if version and version == store.version():
             return "", 204
-        payload = build_trends(config, store.winning())
-        payload.update(version=store.version(), generated_at=_now())
+        campaign = request.args.get("campaign") or None
+        payload = build_trends(
+            config, store.winning(campaign=campaign), campaign=campaign
+        )
+        payload.update(
+            version=store.version(),
+            generated_at=_now(),
+            campaign=campaign or "",
+            campaigns=store.campaigns(exclude_benchmarks=config.test_benchmarks),
+        )
         return jsonify(payload)
 
     @app.get("/api/trends/languages")
@@ -143,14 +155,16 @@ def create_app(
         version = request.args.get("version")
         if version and version == store.version():
             return "", 204
+        campaign = request.args.get("campaign") or None
         payload = build_languages(
             config,
-            store.winning(),
+            store.winning(campaign=campaign),
             family=request.args.get("family", ""),
             lineage=request.args.get("lineage", ""),
             metric=request.args.get("metric", ""),
             threshold=min(max(_as_float("threshold", 0.1), 0.0), 1.0),
             n=max(_as_int("n", 5), 1),
+            campaign=campaign,
         )
         if payload is None:
             return jsonify({"error": "unknown family, lineage or metric"}), 404

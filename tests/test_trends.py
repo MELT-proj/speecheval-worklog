@@ -243,6 +243,49 @@ def test_trends_ignores_test_benchmarks(cfg):
     assert build_trends(cfg, [test_only])["checkpoints"] == []
 
 
+def test_two_campaigns_with_the_same_lineage_and_step_do_not_overwrite(cfg):
+    old = "speechval-fondue-anneal-synth"
+    new = "speechval-fondue-anneal-synth-legacyfix"
+    model = "fondue-anneal-synth-step-61000"
+    common = {
+        "model": model,
+        "provider": f"melt/{model}",
+        "benchmark": "fleurs24-st-xen-dev",
+        "slice": "st-fleurs-de_en",
+        "task": "st",
+        "src": "de",
+        "tgt": "en",
+    }
+    runs = [
+        run("old.json", campaign=old, created="2026-11-20T10:00:00+00:00",
+            metrics={"corpus_bleu": 20.0}, **common),
+        run("new.json", campaign=new, created="2026-11-21T10:00:00+00:00",
+            metrics={"corpus_bleu": 30.0}, **common),
+    ]  # fmt: skip
+    records = fold_runs(cfg, runs)
+    assert {(record.run.campaign, record.run.metrics["corpus_bleu"]) for record in records} == {
+        (old, 20.0),
+        (new, 30.0),
+    }
+    assert {record.run.campaign for record in fold_runs(cfg, runs, campaign=old)} == {old}
+
+    old_point = _point(build_trends(cfg, runs, campaign=old),
+                       "FLEURS XtoEN", "melt/fondue-anneal-synth", 61000)
+    assert old_point["values"]["corpus_bleu"] == 20.0
+    new_point = _point(build_trends(cfg, runs, campaign=new),
+                       "FLEURS XtoEN", "melt/fondue-anneal-synth", 61000)
+    assert new_point["values"]["corpus_bleu"] == 30.0
+
+    default_points = [
+        point
+        for panel in build_trends(cfg, runs)["panels"]
+        for point in panel["points"]
+        if point["lineage"] == "melt/fondue-anneal-synth"
+    ]
+    assert len(default_points) == 1
+    assert default_points[0]["values"]["corpus_bleu"] == 30.0
+
+
 def test_the_anneal_families_are_separate_lines(cfg):
     # Same step, same slice, two different models: with one shared lineage the
     # fold keeps a single record per key and one family silently wins the cell.

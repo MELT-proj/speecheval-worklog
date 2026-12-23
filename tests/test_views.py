@@ -51,7 +51,7 @@ def test_st_families_default_to_metricx_and_fall_back_when_absent(cfg):
     assert cell["metric"] == "corpus_bleu" and cell["value"] == 30.0
     info = payload["matrix"]["st"]["family_info"]["MCIF ST"]
     assert info == {
-        "benchmarks": ["mcif-chunked-st"],
+        "benchmarks": ["mcif-chunked-st", "mcif-st"],
         "slices": ["chunked_st-mcif-short-fixed-de"],
     }
 
@@ -192,6 +192,15 @@ def test_pooled_fleurs_asr_expands_into_one_slice_per_language(cfg):
     )
     assert cell["value"] == (0.10 + 0.05 + 0.04) / 3
     assert cell["n"] == 3 and cell["total"] == 3
+
+
+def test_snapshot_campaign_choices_include_campaigns_without_a_current_winner(cfg):
+    runs = [run(campaign="speechval-new", model="m", metrics={"corpus_bleu": 30.0})]
+    snap = build_snapshot(
+        cfg, runs, [], "v1", "now", campaigns=["speechval-old", "speechval-new"]
+    )
+    assert snap["filters"]["campaigns"] == ["speechval-new", "speechval-old"]
+    assert [row["campaign"] for row in snap["slices"]] == ["speechval-new"]
 
 
 def test_match_family_per_split(cfg):

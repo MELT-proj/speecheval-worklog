@@ -17,6 +17,7 @@ window.Worklog = window.Worklog || {};
 
   let snapshot = null;
   let lastRefresh = null;
+  let loadSequence = 0;
   const state = {
     metric: {},
     excluded: W.DEFAULT_EXCLUDED_LANGUAGES.slice(),
@@ -96,10 +97,18 @@ window.Worklog = window.Worklog || {};
         <select id="${id}">${option("", key === "family" ? "Auto" : "All", state[key])}${values
           .map(([value, text]) => option(value, text, state[key]))
           .join("")}</select>`;
-      field.querySelector("select").addEventListener("change", (event) => {
+      field.querySelector("select").addEventListener("change", async (event) => {
         state[key] = event.target.value;
         if (key === "task") state.family = "";
         writeHash();
+        if (key === "campaign") {
+          try {
+            await load();
+          } catch (error) {
+            document.getElementById("statusline").textContent = `refresh failed: ${error.message}`;
+          }
+          return;
+        }
         renderAll();
       });
       box.appendChild(field);
@@ -206,7 +215,7 @@ window.Worklog = window.Worklog || {};
     reset.className = "btn ghost";
     reset.type = "button";
     reset.textContent = "Reset";
-    reset.addEventListener("click", () => {
+    reset.addEventListener("click", async () => {
       for (const [key] of FILTERS) state[key] = "";
       state.metric = {};
       state.common = {};
@@ -217,8 +226,13 @@ window.Worklog = window.Worklog || {};
       state.directionFamily = "";
       state.directionLanguage = "";
       writeHash();
-      buildFilters();
-      renderAll();
+      try {
+        await load();
+      } catch (error) {
+        document.getElementById("statusline").textContent = `refresh failed: ${error.message}`;
+        buildFilters();
+        renderAll();
+      }
     });
     box.appendChild(reset);
   }
@@ -264,18 +278,20 @@ window.Worklog = window.Worklog || {};
   }
 
   async function load(version) {
-    const splitParam = `split=${SPLIT}`;
-    const url = version
-      ? `/api/snapshot?version=${encodeURIComponent(version)}&${splitParam}`
-      : `/api/snapshot?${splitParam}`;
-    const response = await fetch(url, { cache: "no-store" });
+    const sequence = ++loadSequence;
+    const params = new URLSearchParams({ split: SPLIT });
+    if (state.campaign) params.set("campaign", state.campaign);
+    if (version) params.set("version", version);
+    const response = await fetch(`/api/snapshot?${params.toString()}`, { cache: "no-store" });
     if (response.status === 401) {
       W.loginRedirect();
       return false;
     }
     if (response.status === 204) return false;
     if (!response.ok) throw new Error(`snapshot: HTTP ${response.status}`);
-    snapshot = await response.json();
+    const payload = await response.json();
+    if (sequence !== loadSequence) return false;
+    snapshot = payload;
     state.aggregate = snapshot.aggregate || "macro";
     lastRefresh = new Date();
     renderAll();

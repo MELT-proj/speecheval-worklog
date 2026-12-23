@@ -58,11 +58,46 @@ def _lineage_of(config: Config, model: str, group: str, base: str) -> LineageRef
     return LineageRef(f"{group}/{base}", f"{label} · {base}", group)
 
 
-def fold_runs(config: Config, runs: Sequence[ScannedRun]) -> list[TrendRecord]:
-    """Winning runs that belong to a configured family and a numeric checkpoint step."""
-    winners: dict[tuple[str, str, str, int], TrendRecord] = {}
+def _scoped_runs(runs: Sequence[ScannedRun], campaign: str | None) -> list[ScannedRun]:
+    """Runs for one campaign, or the unscoped default winners per model/slice.
+
+    The unscoped "All" view keeps the newest success per ``(model, benchmark,
+    slice)`` across campaigns, so old and new copies of the same evaluation are
+    not double-counted. An explicit campaign is a distinct revision and keeps
+    its own per-campaign winners.
+    """
+    if campaign is not None:
+        return [run for run in runs if run.campaign == campaign]
+    winners: dict[tuple[str, str, str], ScannedRun] = {}
+    for run in runs:
+        if run.status != "success":
+            continue
+        key = (run.model, run.benchmark, run.slice)
+        current = winners.get(key)
+        if current is None or ((run.created or ""), run.mtime_ns) > (
+            (current.created or ""),
+            current.mtime_ns,
+        ):
+            winners[key] = run
+    return list(winners.values())
+
+
+def fold_runs(
+    config: Config,
+    runs: Sequence[ScannedRun],
+    *,
+    campaign: str | None = None,
+) -> list[TrendRecord]:
+    """Winning runs that belong to a configured family and a numeric checkpoint step.
+
+    Campaign is part of the dedupe key: two campaigns sharing a lineage, model
+    name and step are distinct revisions and must not overwrite each other.
+    """
+    winners: dict[tuple[str, str, str, str, int], TrendRecord] = {}
     for raw in runs:
         if raw.status != "success":
+            continue
+        if campaign is not None and raw.campaign != campaign:
             continue
         for run in expand_grouped_languages(raw):
             family = family_of(config, run)
@@ -71,7 +106,7 @@ def fold_runs(config: Config, runs: Sequence[ScannedRun]) -> list[TrendRecord]:
                 continue
             group = model_family(run.provider or run.model)
             record = TrendRecord(run, _lineage_of(config, run.model, group, base), family, step)
-            key = (record.lineage.id, run.benchmark, run.slice, step)
+            key = (record.lineage.id, run.campaign, run.benchmark, run.slice, step)
             current = winners.get(key)
             if current is None or ((run.created or ""), run.mtime_ns) > (
                 (current.run.created or ""),
@@ -89,9 +124,14 @@ def _trend_metric(config: Config, task: str) -> str | None:
     return config.headline.get(task)
 
 
-def build_trends(config: Config, runs: Sequence[ScannedRun]) -> dict:
+def build_trends(
+    config: Config,
+    runs: Sequence[ScannedRun],
+    *,
+    campaign: str | None = None,
+) -> dict:
     """The whole trends payload: lineages, task metrics, panels and checkpoints."""
-    records = fold_runs(config, runs)
+    records = fold_runs(config, _scoped_runs(runs, campaign), campaign=campaign)
     lineages: dict[str, dict] = {}
     for record in records:
         entry = lineages.setdefault(
@@ -247,17 +287,20 @@ def build_languages(
     metric: str,
     threshold: float = 0.1,
     n: int = 5,
+    *,
+    campaign: str | None = None,
 ) -> dict | None:
     """Per-language series plus worst-now and regression/onset lists, or ``None``."""
     family_rule = next((item for item in config.families if item.name == family), None)
     metric_rule = config.metrics.get(metric)
-    lineage_ids = {item["id"] for item in build_trends(config, runs)["lineages"]}
+    scoped = _scoped_runs(runs, campaign)
+    lineage_ids = {item["id"] for item in build_trends(config, scoped, campaign=campaign)["lineages"]}
     if family_rule is None or metric_rule is None or lineage not in lineage_ids:
         return None
 
     records = [
         record
-        for record in fold_runs(config, runs)
+        for record in fold_runs(config, scoped, campaign=campaign)
         if record.family.name == family and record.lineage.id == lineage
     ]
     cells: dict[tuple[int, str], list[TrendRecord]] = {}

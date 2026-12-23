@@ -307,10 +307,17 @@ Per log, extract:
 | pending metrics | `eval.metadata.melteval_post_scorers` entries absent from metrics |
 | log path | absolute path, for drill-down links |
 
-Duplicate policy mirrors `evaluate.py`: per `(campaign, model, benchmark, slice)`
-the newest log with `status == success` wins; older successes and all errors are
-kept as history for the feed, not shown in the matrix. Smoke runs
-(`smoke-limit*`, `smoke/`) are ignored by default (configurable).
+Duplicate policy: a campaign is a distinct evaluation run/revision, not a retry
+of another campaign. Per `(campaign, model, benchmark, slice)` the newest log
+with `status == success` wins; older successes and all errors within that
+campaign are kept as history for the feed, not shown in the matrix. When no
+campaign is selected ("All"), the default view collapses cross-campaign copies
+to the newest success per `(model, benchmark, slice)`, so re-running a campaign
+with a fix never double-counts or averages old and new numbers; selecting a
+campaign uses that campaign's per-campaign winners. The campaign filter is
+built from every cached campaign, including ones whose models/slices are
+superseded in the default view, so earlier campaigns stay discoverable. Smoke
+runs (`smoke-limit*`, `smoke/`) are ignored by default (configurable).
 
 Incremental scan: a stat pass over the roots rebuilds only logs whose
 `(mtime_ns, size)` changed or that are new; deleted logs are removed. A full
@@ -335,15 +342,23 @@ prompts, no transcripts.
 All JSON, all read-only except the refresh endpoint.
 
 - `GET /` — SPA shell.
-- `GET /api/snapshot?version=<v>` — `204` when the version is current, else the
-  whole payload: filter options, KPI counts, the **winning run per
-  `(model, benchmark, slice)` with its metrics**, and the latest 50 runs. The
-  slice rows are the contract: the matrix, the heatmap, the language filter and
-  the drill-down are all computed from them client-side, so changing benchmark or
-  metric never costs a round-trip. A few hundred slices with ten metrics each is
-  a few hundred KB.
+- `GET /api/snapshot?version=<v>&campaign=<c>` — `204` when the version is
+  current, else the whole payload: filter options (including every campaign in
+  the split), KPI counts, the **winning run per `(model, benchmark, slice)` with
+  its metrics**, and the latest 50 runs. Without `campaign`, winners follow the
+  unscoped "All" policy (newest success per `(model, benchmark, slice)` across
+  campaigns); with `campaign`, they are that campaign's per-campaign winners
+  per `(campaign, model, benchmark, slice)`. The slice rows are the contract:
+  the matrix, the heatmap, the language filter and the drill-down are all
+  computed from them client-side, so changing benchmark or metric never costs a
+  round-trip. A few hundred slices with ten metrics each is a few hundred KB.
 - `GET /api/runs?campaign=&model=&benchmark=&status=&offset=` — history
   pagination (superseded successes and errors, which the snapshot omits).
+- `GET /api/trends?campaign=<c>` and `GET /api/trends/languages?...&campaign=<c>`
+  — campaign-aware trends: the payload lists `campaigns`, and `fold_runs` keeps
+  campaign in its dedupe key so two campaigns sharing a lineage, model name and
+  step never overwrite each other. Unscoped still uses the newest-success policy;
+  an explicit campaign scopes to that campaign's winners.
 - `GET /api/run/<id>` — one log's extracted row, every metric, and its path.
 - `POST /api/refresh` — synchronous rescan, returns the new version (used by the
   "Refresh" button and by tests).
