@@ -108,6 +108,8 @@ class Config:
 
     def campaign_fingerprint(self) -> str:
         """Stable hash of the campaign override rules, for cache invalidation."""
+        if not self.campaigns:
+            return ""
         payload = repr([
             (rule.folder, rule.campaign or "", rule.split or "") for rule in self.campaigns
         ])

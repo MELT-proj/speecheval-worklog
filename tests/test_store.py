@@ -96,6 +96,43 @@ def test_newest_breaks_created_ties_on_mtime(tmp_path):
     assert s.winning()[0].metrics["corpus_bleu"] == 24.0
 
 
+def test_open_store_migrates_split_column_without_dropping_rows(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT UNIQUE NOT NULL,
+                mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+                campaign TEXT, model TEXT, benchmark TEXT, slice TEXT, task TEXT,
+                src TEXT, tgt TEXT, status TEXT,
+                total_samples INTEGER, completed_samples INTEGER,
+                created TEXT, finished TEXT, log_id TEXT, provider TEXT, lang TEXT
+            );
+            CREATE TABLE metrics (
+                run_id INTEGER NOT NULL, metric TEXT NOT NULL, value REAL,
+                is_pending INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (run_id, metric, is_pending)
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO runs (path, mtime_ns, size, campaign, model, benchmark, slice, task,
+                              status, total_samples, completed_samples, created, finished,
+                              log_id, provider, lang)
+            VALUES ('a.json', 1, 1, 'c', 'm', 'b', 's', 'st', 'success', 1, 1,
+                    '2026-11-12T10:00:00', '2026-11-12T10:01:00', 'x', 'melt/x', NULL);
+            INSERT INTO metrics (run_id, metric, value, is_pending) VALUES (1, 'corpus_bleu', 20.0, 0);
+            """
+        )
+    store = Store(path)
+    rows = store.all()
+    assert len(rows) == 1
+    assert rows[0].metrics == {"corpus_bleu": 20.0}
+    assert rows[0].split is None
+
+
 def test_open_store_falls_back_when_path_is_unwritable(tmp_path):
     from worklog.store import open_store
 

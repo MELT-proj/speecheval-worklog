@@ -101,6 +101,16 @@ def test_campaign_folder_override_sets_campaign_and_split(tmp_path, cfg):
     assert (row.campaign, row.split) == ("speechval-renamed", "test")
 
 
+def test_default_config_does_not_rebuild_an_existing_cache(tmp_path, cfg):
+    make_log(tmp_path / "speechval-a", campaign="speechval-a", model="m")
+    config = replace(cfg, roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite")
+    store = Store(config.cache)
+    assert sync_store(config, store).parsed == 1
+    store.set_meta("scan_version", "3")
+    store.set_meta("campaign_fingerprint", "")
+    assert sync_store(config, store).parsed == 0
+
+
 def test_campaign_rule_change_rewrites_cached_rows(tmp_path, cfg):
     make_log(tmp_path / "speechval-a", model="m")
     base = dict(roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite")

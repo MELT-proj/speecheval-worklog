@@ -98,10 +98,15 @@ class Store:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
-            if not {"provider", "lang", "split"} <= columns:
+            if not {"provider", "lang"} <= columns:
                 # Old cache from before these columns: it is disposable.
                 conn.executescript("DROP TABLE runs; DROP TABLE metrics;")
                 conn.executescript(_SCHEMA)
+            elif "split" not in columns:
+                # Preserve existing rows across this additive migration; their
+                # split stays NULL and split queries fall back to benchmark ids.
+                conn.execute("ALTER TABLE runs ADD COLUMN split TEXT")
+                conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30)

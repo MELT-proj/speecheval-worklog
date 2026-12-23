@@ -25,11 +25,13 @@ def sync_store(config: Config, store: Store) -> SyncResult:
     Deleted logs disappear from the store because the incoming set is built only
     from paths that still exist.
     """
-    # A scanner or campaign-rule change can alter the rows for unchanged files;
-    # never trust cached stats from a previous extraction version, and rewrite
-    # every row (skip only the parse, not the upsert) when this pass is a rebuild.
-    version_key = f"{SCAN_VERSION}:{config.campaign_fingerprint()}"
-    rebuild = store.get_meta("scan_version") != version_key
+    # A scanner version or campaign-rule change can alter rows for unchanged
+    # files; rewrite every row (skip only the parse, not the upsert) then.
+    rules_fingerprint = config.campaign_fingerprint()
+    rebuild = (
+        store.get_meta("scan_version") != SCAN_VERSION
+        or store.get_meta("campaign_fingerprint") != rules_fingerprint
+    )
     known = {} if rebuild else store.stats()
     incoming: list[ScannedRun] = []
     seen: set[str] = set()
@@ -63,6 +65,8 @@ def sync_store(config: Config, store: Store) -> SyncResult:
             )
             incoming.append(replace(row, campaign=campaign, split=split))
     incoming.extend(row for row in store.all() if row.path in seen and row.path not in {r.path for r in incoming})
-    store.sync(incoming, force=rebuild, salt=version_key)
-    store.set_meta("scan_version", version_key)
+    version_salt = f"{SCAN_VERSION}:{rules_fingerprint}"
+    store.sync(incoming, force=rebuild, salt=version_salt)
+    store.set_meta("scan_version", SCAN_VERSION)
+    store.set_meta("campaign_fingerprint", rules_fingerprint)
     return SyncResult(parsed=parsed, warnings=warnings)
