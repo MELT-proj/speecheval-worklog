@@ -116,7 +116,8 @@ def _download(args: argparse.Namespace) -> int:
     root = export.restore_base(manifest, Path(args.dest))
     print(
         f"restored {manifest['counts']['files']:,} logs under {root} "
-        f"({stats['restored']:,} written, {stats['reused']:,} unchanged)"
+        f"({stats['restored']:,} written, {stats['reused']:,} unchanged, "
+        f"{stats.get('missing', 0):,} missing)"
     )
     print(f"point worklog.yaml roots at: {root}")
     return 0

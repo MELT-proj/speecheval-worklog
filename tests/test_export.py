@@ -140,9 +140,10 @@ def test_upload_creates_the_dataset_and_commits_once_per_campaign(tmp_path):
         {"repo_type": "dataset", "exist_ok": True, "token": "hf_x", "private": False},
     ) in hub.calls
     uploaded = [call[1] for call in hub.calls if call[0] != "create_repo"]
-    assert uploaded[0] == "manifest.json"
-    assert "README.md" in uploaded
     assert "data/a" in uploaded and "data/b" in uploaded
+    assert "manifest.json" in uploaded and "README.md" in uploaded
+    assert max(uploaded.index("data/a"), uploaded.index("data/b")) < uploaded.index("manifest.json")
+    assert uploaded.index("README.md") < uploaded.index("manifest.json")
 
 
 def test_download_extracts_the_mirror_and_verifies_it(tmp_path):
@@ -170,13 +171,13 @@ def test_download_skips_identical_logs_and_rewrites_changed_ones(tmp_path):
 
     first: dict = {}
     export.download_export("user/name", dest, token="hf_x", hub=hub, stats=first)
-    assert first == {"restored": 1, "reused": 0}
+    assert first == {"restored": 1, "reused": 0, "missing": 0}
     target = dest / "runs" / "c" / "logs" / "m" / "b" / "s" / "a.json"
     stamp = target.stat().st_mtime_ns
 
     second: dict = {}
     export.download_export("user/name", dest, token="hf_x", hub=hub, stats=second)
-    assert second == {"restored": 0, "reused": 1}
+    assert second == {"restored": 0, "reused": 1, "missing": 0}
     assert target.stat().st_mtime_ns == stamp
 
     # same-size local edit: the size check passes, the content check must not
@@ -186,15 +187,48 @@ def test_download_skips_identical_logs_and_rewrites_changed_ones(tmp_path):
 
     third: dict = {}
     export.download_export("user/name", dest, token="hf_x", hub=hub, stats=third)
-    assert third == {"restored": 1, "reused": 0}
+    assert third == {"restored": 1, "reused": 0, "missing": 0}
     assert json.loads(target.read_text())["results"] == _log()["results"]
 
     # a missing log is restored again
     target.unlink()
     fourth: dict = {}
     export.download_export("user/name", dest, token="hf_x", hub=hub, stats=fourth)
-    assert fourth == {"restored": 1, "reused": 0}
+    assert fourth == {"restored": 1, "reused": 0, "missing": 0}
     assert target.exists()
+
+
+def test_download_skips_manifest_entries_missing_from_the_dataset(tmp_path, capsys):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/a.json", _log())
+    _write_log(root, "c", "m/b/s/gone.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    missing = out / "data" / "c" / "logs" / "m" / "b" / "s" / "gone.json.gz"
+    missing.unlink()
+    hub = FakeHub(snapshot=out)
+    dest = tmp_path / "dest"
+    stats: dict = {}
+
+    export.download_export("user/name", dest, token="hf_x", hub=hub, stats=stats)
+
+    assert stats == {"restored": 1, "reused": 0, "missing": 1}
+    assert (dest / "runs" / "c" / "logs" / "m" / "b" / "s" / "a.json").exists()
+    assert not (dest / "runs" / "c" / "logs" / "m" / "b" / "s" / "gone.json").exists()
+    assert "warning" in capsys.readouterr().err.lower()
+
+
+def test_download_still_rejects_corrupt_files(tmp_path):
+    root = tmp_path / "runs"
+    _write_log(root, "c", "m/b/s/a.json", _log())
+    out = tmp_path / "out"
+    export.export_tree(root, out, include=["*"], jobs=1)
+    target = out / "data" / "c" / "logs" / "m" / "b" / "s" / "a.json.gz"
+    target.write_bytes(b"not the file")
+    hub = FakeHub(snapshot=out)
+
+    with pytest.raises(SystemExit, match="corrupt"):
+        export.download_export("user/name", tmp_path / "dest", token="hf_x", hub=hub)
 
 
 def test_symlinked_campaigns_are_skipped_unless_asked_for(tmp_path):

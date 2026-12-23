@@ -259,8 +259,12 @@ warm the cache once).
     return card
 
 
-def verify_export(out: Path) -> list[str]:
-    """Check every manifest file exists and matches its sha256; empty means clean."""
+def verify_export(out: Path, *, allow_missing: bool = False) -> list[str]:
+    """Check every manifest file exists and matches its sha256; empty means clean.
+
+    *allow_missing* ignores entries absent from the tree (used on download to
+    tolerate a stale remote manifest) while still reporting corrupt files.
+    """
     out = Path(out)
     manifest_path = out / _MANIFEST
     if not manifest_path.exists():
@@ -270,7 +274,8 @@ def verify_export(out: Path) -> list[str]:
     for entry in manifest.get("files", []):
         target = out / entry["gz"]
         if not target.exists():
-            problems.append(f"missing: {entry['gz']}")
+            if not allow_missing:
+                problems.append(f"missing: {entry['gz']}")
         elif sha256_file(target) != entry["sha256"]:
             problems.append(f"corrupt: {entry['gz']}")
     return problems
@@ -382,8 +387,21 @@ def upload_export(
             uploads = {_MANIFEST: merged_path, _README: card_path}
             temporary = [merged_path, card_path]
     try:
-        for name, path in uploads.items():
-            if path.exists():
+        for campaign in sorted((out / "data").iterdir()):
+            if campaign.is_dir():
+                hub.upload_folder(
+                    folder_path=str(campaign),
+                    path_in_repo=f"data/{campaign.name}",
+                    repo_id=repo_id,
+                    repo_type="dataset",
+                    token=token,
+                    commit_message=f"worklog export: {campaign.name}",
+                )
+        # Publish the manifest last so an interrupted upload never advertises
+        # campaign files that have not landed in the repo yet.
+        for name in (_README, _MANIFEST):
+            path = uploads.get(name)
+            if path is not None and path.exists():
                 hub.upload_file(
                     path_or_fileobj=str(path),
                     path_in_repo=name,
@@ -395,16 +413,6 @@ def upload_export(
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
-    for campaign in sorted((out / "data").iterdir()):
-        if campaign.is_dir():
-            hub.upload_folder(
-                folder_path=str(campaign),
-                path_in_repo=f"data/{campaign.name}",
-                repo_id=repo_id,
-                repo_type="dataset",
-                token=token,
-                commit_message=f"worklog export: {campaign.name}",
-            )
 
 
 def _payload_matches(target: Path, payload: Path) -> bool:
@@ -453,25 +461,43 @@ def download_export(
     worklog expects — and copies the manifest and card next to it. A log whose
     restored copy already equals the dataset payload is left untouched, so its
     mtime stays put and the worklog's incremental rescan skips it. Returns the
-    manifest; when *stats* is given it receives ``restored``/``reused`` counts.
+    manifest; when *stats* is given it receives ``restored``/``reused``/``missing``
+    counts. Manifest entries absent from the dataset snapshot are warned about
+    and skipped; corrupt files still fail verification.
     """
     hub = hub or _hub()
     snapshot = Path(hub.snapshot_download(repo_id, repo_type="dataset", token=token))
-    problems = verify_export(snapshot)
+    manifest_path = snapshot / _MANIFEST
+    if not manifest_path.exists():
+        raise SystemExit(f"download failed verification: missing: {_MANIFEST}")
+    manifest = json.loads(manifest_path.read_text())
+    missing = [
+        entry["gz"] for entry in manifest.get("files", [])
+        if not (snapshot / entry["gz"]).exists()
+    ]
+    problems = verify_export(snapshot, allow_missing=True)
     if problems:
         raise SystemExit("download failed verification: " + "; ".join(problems[:5]))
-    manifest = json.loads((snapshot / _MANIFEST).read_text())
+    if missing:
+        print(
+            f"warning: {len(missing)} manifest file(s) missing from dataset; skipping: "
+            + "; ".join(missing[:5]),
+            file=sys.stderr,
+        )
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     base = restore_base(manifest, dest)
     restored = reused = 0
     for entry in manifest["files"]:
+        payload = snapshot / entry["gz"]
+        if not payload.exists():
+            continue
         target = base / entry["path"]
-        if _payload_matches(target, snapshot / entry["gz"]):
+        if _payload_matches(target, payload):
             reused += 1
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        with gzip.open(snapshot / entry["gz"], "rb") as source:
+        with gzip.open(payload, "rb") as source:
             target.write_bytes(source.read())
         restored += 1
     for name in (_MANIFEST, _README):
@@ -479,5 +505,5 @@ def download_export(
         if source.exists():
             (dest / name).write_text(source.read_text())
     if stats is not None:
-        stats.update(restored=restored, reused=reused)
+        stats.update(restored=restored, reused=reused, missing=len(missing))
     return manifest
