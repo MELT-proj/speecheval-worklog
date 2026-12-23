@@ -141,6 +141,36 @@ def test_test_only_families_have_columns_not_feed_only_ids():
     }
 
 
+def test_campaigns_parse_overrides_and_first_match_wins(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text(
+        "campaigns:\n"
+        "  - {folder: 'speechval-cohere', split: dev}\n"
+        "  - {folder: 'speechval-old-*', campaign: speechval-new, split: test}\n"
+    )
+    cfg = load_config(path)
+    assert cfg.campaign_rule("speechval-cohere").split == "validation"
+    rule = cfg.campaign_rule("speechval-old-a")
+    assert (rule.campaign, rule.split) == ("speechval-new", "test")
+    assert cfg.campaign_rule("speechval-other") is None
+    assert cfg.campaign_fingerprint() != load_config().campaign_fingerprint()
+
+
+def test_campaign_rule_rejects_bad_split_and_empty_noop(tmp_path):
+    import pytest
+
+    for body in (
+        "campaigns:\n  - {folder: x, split: banana}\n",
+        "campaigns:\n  - {folder: x}\n",
+        "campaigns:\n  - {split: test}\n",
+        "campaigns:\n  - {folder: x, campaign: ''}\n",
+    ):
+        path = tmp_path / "c.yaml"
+        path.write_text(body)
+        with pytest.raises(ValueError):
+            load_config(path)
+
+
 def test_a_benchmark_cannot_be_validation_and_test(tmp_path):
     path = tmp_path / "c.yaml"
     path.write_text(

@@ -7,6 +7,8 @@ headline for each task. Nothing here knows about inspect_ai or melteval.
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import os
 import re
 from dataclasses import dataclass, field
@@ -21,6 +23,7 @@ DEFAULT_CACHE = Path("/mnt/scratch-artemis/giuseppe/worklog/worklog.sqlite")
 
 _DIRECTIONS = frozenset({"xen", "enx"})
 _AGGREGATES = frozenset({"macro", "weighted"})
+_SPLITS = frozenset({"validation", "test"})
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,19 @@ class Lineage:
 
 
 @dataclass(frozen=True)
+class CampaignRule:
+    """Optional override for one campaign folder: its campaign name and/or split."""
+
+    folder: str
+    campaign: str | None = None
+    split: str | None = None
+
+    def matches(self, folder: str) -> bool:
+        """Whether *folder* matches this rule's folder glob."""
+        return fnmatch.fnmatch(folder, self.folder)
+
+
+@dataclass(frozen=True)
 class Config:
     """Everything the scanner, the views and the API read."""
 
@@ -72,6 +88,7 @@ class Config:
     headline: dict[str, str] = field(default_factory=dict)
     lineages: tuple[Lineage, ...] = ()
     trend_metrics: dict[str, str] = field(default_factory=dict)
+    campaigns: tuple[CampaignRule, ...] = ()
     test_benchmarks: frozenset[str] = frozenset()
     columnless_test_benchmarks: frozenset[str] = frozenset()
 
@@ -81,6 +98,20 @@ class Config:
             if lineage.matches(model):
                 return lineage
         return None
+
+    def campaign_rule(self, folder: str) -> CampaignRule | None:
+        """The first configured rule matching the campaign folder name."""
+        for rule in self.campaigns:
+            if rule.matches(folder):
+                return rule
+        return None
+
+    def campaign_fingerprint(self) -> str:
+        """Stable hash of the campaign override rules, for cache invalidation."""
+        payload = repr([
+            (rule.folder, rule.campaign or "", rule.split or "") for rule in self.campaigns
+        ])
+        return hashlib.sha1(payload.encode()).hexdigest()[:12]
 
     def _task_key(self, task: str) -> str:
         """``chunked_asr`` and ``asr`` share a headline; the suite uses both prefixes."""
@@ -196,6 +227,35 @@ def load_config(path: Path | None = None, overrides: dict[str, object] | None = 
         for task, metric in ((raw.get("trends") or {}).get("default_metrics") or {}).items()
     }
 
+    campaigns: list[CampaignRule] = []
+    for item in raw.get("campaigns") or ():
+        if not isinstance(item, dict):
+            raise ValueError("each campaign rule must be a mapping with a folder")
+        folder = str(item.get("folder") or "").strip()
+        if not folder:
+            raise ValueError("campaign rule must set a non-empty folder pattern")
+        campaign_raw = item.get("campaign")
+        campaign = None
+        if campaign_raw is not None:
+            campaign = str(campaign_raw).strip()
+            if not campaign:
+                raise ValueError(f"campaign rule {folder!r}: campaign must be non-empty")
+        split_raw = item.get("split")
+        split = None
+        if split_raw is not None:
+            split = str(split_raw).strip().lower()
+            if split == "dev":
+                split = "validation"
+            if split not in _SPLITS:
+                raise ValueError(
+                    f"campaign rule {folder!r}: split must be validation/dev or test, got {split_raw!r}"
+                )
+        if campaign is None and split is None:
+            raise ValueError(
+                f"campaign rule {folder!r}: must set campaign and/or split"
+            )
+        campaigns.append(CampaignRule(folder=folder, campaign=campaign, split=split))
+
     return Config(
         roots=roots,
         include=include,
@@ -210,6 +270,7 @@ def load_config(path: Path | None = None, overrides: dict[str, object] | None = 
         headline=headline,
         lineages=tuple(lineages),
         trend_metrics=trend_metrics,
+        campaigns=tuple(campaigns),
         test_benchmarks=test_benchmarks,
         columnless_test_benchmarks=columnless,
     )
