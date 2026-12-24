@@ -15,6 +15,16 @@ ignore: ["**/smoke-limit*/**", "**/smoke/**", "**/packs/**"]
 #   - {folder: "speechval-cohere", split: validation}
 #   - {folder: "speechval-example-*", campaign: speechval-example, split: test}
 
+# Re-runs that log the same model name as the run they repeat. A campaign whose
+# folder (or name) matches gets `label` inserted into the model name, ahead of
+# `step-<n>`, so the re-run is its own row everywhere instead of replacing the
+# original: fondue-anneal-synth-step-67000 and
+# fondue-anneal-synth-legacyfix-step-67000. First match wins; a name that
+# already carries the label is left alone.
+variants:
+  - {campaign: "*-legacyfix", label: legacyfix}       # same checkpoint, tokenizer fix
+  - {campaign: "*-true-cased*", label: true-case}     # not the retrained *-truecase model
+
 cache: /mnt/scratch-artemis/giuseppe/worklog/worklog.sqlite
 port: 8765
 host: 127.0.0.1                 # --host 0.0.0.0 when the link is shared
@@ -99,6 +109,13 @@ trends:
     # The anneal families share steps (56000, 57000, 61000, …) but are different
     # models (SpeechBlocks-Synth present vs absent), so they must never pool;
     # first match wins, so they go before the generic ^fondue catch-all.
+    # Re-runs and the truecase retrain are their own lines, ahead of the
+    # prefixes they would otherwise fall into.
+    - {id: melt/fondue-anneal-truecase, name: "MELT/Fondue anneal · truecase retrain", match: "^fondue-anneal-truecase"}
+    - {id: melt/fondue-anneal-synth-true-case, name: "MELT/Fondue anneal · synth · true-case", match: "^fondue-anneal-synth.*true-case"}
+    - {id: melt/fondue-anneal-synth-legacyfix, name: "MELT/Fondue anneal · synth · legacyfix", match: "^fondue-anneal-synth-legacyfix"}
+    - {id: melt/fondue-anneal-nosynth-legacyfix, name: "MELT/Fondue anneal · no-synth · legacyfix", match: "^fondue-anneal-nosynth-legacyfix"}
+    - {id: melt/fondue-legacyfix, name: "MELT/Fondue · legacyfix", match: "^fondue-legacyfix"}
     - {id: melt/fondue-anneal-synth, name: "MELT/Fondue anneal · synth", match: "^fondue-anneal-synth"}
     - {id: melt/fondue-anneal-nosynth, name: "MELT/Fondue anneal · no-synth", match: "^fondue-anneal-nosynth"}
     - {id: melt/fondue, name: MELT/Fondue, match: "^fondue"}

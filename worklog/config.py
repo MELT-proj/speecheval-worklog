@@ -71,6 +71,33 @@ class CampaignRule:
         return fnmatch.fnmatch(folder, self.folder)
 
 
+_STEP_SUFFIX_RE = re.compile(r"(?:^|-)(step-\d+)$")
+
+
+@dataclass(frozen=True)
+class VariantRule:
+    """Campaigns that re-run a model differently, so their rows need their own name."""
+
+    campaign: str
+    label: str
+
+    def matches(self, *campaigns: str) -> bool:
+        """Whether any of the names a campaign goes by matches this rule's glob."""
+        return any(fnmatch.fnmatch(name, self.campaign) for name in campaigns)
+
+    def rename(self, model: str) -> str:
+        """*model* with the label placed before its ``step-<n>``, so checkpoints still parse.
+
+        A model that already carries the label is left alone.
+        """
+        if self.label in model:
+            return model
+        match = _STEP_SUFFIX_RE.search(model)
+        if match is None:
+            return f"{model}-{self.label}"
+        return "-".join(part for part in (model[: match.start()], self.label, match.group(1)) if part)
+
+
 @dataclass(frozen=True)
 class Config:
     """Everything the scanner, the views and the API read."""
@@ -89,6 +116,7 @@ class Config:
     lineages: tuple[Lineage, ...] = ()
     trend_metrics: dict[str, str] = field(default_factory=dict)
     campaigns: tuple[CampaignRule, ...] = ()
+    variants: tuple[VariantRule, ...] = ()
     test_benchmarks: frozenset[str] = frozenset()
     columnless_test_benchmarks: frozenset[str] = frozenset()
 
@@ -106,13 +134,20 @@ class Config:
                 return rule
         return None
 
+    def variant_model(self, model: str, *campaigns: str) -> str:
+        """The row name of *model* as run by a campaign; the first matching variant rule wins."""
+        for rule in self.variants:
+            if rule.matches(*campaigns):
+                return rule.rename(model)
+        return model
+
     def campaign_fingerprint(self) -> str:
-        """Stable hash of the campaign override rules, for cache invalidation."""
-        if not self.campaigns:
+        """Stable hash of the campaign override and variant rules, for cache invalidation."""
+        if not self.campaigns and not self.variants:
             return ""
         payload = repr([
             (rule.folder, rule.campaign or "", rule.split or "") for rule in self.campaigns
-        ])
+        ] + [(rule.campaign, rule.label) for rule in self.variants])
         return hashlib.sha1(payload.encode()).hexdigest()[:12]
 
     def _task_key(self, task: str) -> str:
@@ -258,6 +293,14 @@ def load_config(path: Path | None = None, overrides: dict[str, object] | None = 
             )
         campaigns.append(CampaignRule(folder=folder, campaign=campaign, split=split))
 
+    variants: list[VariantRule] = []
+    for item in raw.get("variants") or ():
+        pattern = str(item.get("campaign") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not pattern or not label:
+            raise ValueError("each variant rule must set a non-empty campaign pattern and label")
+        variants.append(VariantRule(campaign=pattern, label=label))
+
     return Config(
         roots=roots,
         include=include,
@@ -273,6 +316,7 @@ def load_config(path: Path | None = None, overrides: dict[str, object] | None = 
         lineages=tuple(lineages),
         trend_metrics=trend_metrics,
         campaigns=tuple(campaigns),
+        variants=tuple(variants),
         test_benchmarks=test_benchmarks,
         columnless_test_benchmarks=columnless,
     )

@@ -85,6 +85,7 @@ network still use an SSH tunnel or an HTTPS reverse proxy.
 | `include` | campaign-folder globs, e.g. `["speechval-*"]` |
 | `ignore` | path-part globs to skip (`**/smoke-limit*/**`, packs, …) |
 | `campaigns` | optional per-folder overrides: `{folder: glob, campaign?: name, split?: validation\|test}`; first match wins, `dev` aliases `validation`; does not change discovery |
+| `variants` | `{campaign: glob, label}`: campaigns (by folder or name) that re-run a model; `label` goes into the model name before `step-<n>`, giving the re-run its own rows and trend identity |
 | `cache` | SQLite path (`${VAR}` and `~` expand) |
 | `port`, `host` | bind address; loopback by default |
 | `interval_seconds` | background rescan period (the page polls every 10 s) |
@@ -113,6 +114,12 @@ model/benchmark/slice across campaigns collapse to the newest success so old and
 new numbers are never double-counted or averaged; selecting a campaign shows
 that campaign's own per-campaign winners. The same scope is available through
 `?campaign=` on `/api/snapshot`, `/api/trends` and `/api/trends/languages`.
+
+A re-run that logs the *same* model name as the original (the `-legacyfix`
+campaigns) would be collapsed into it by that rule. A `variants` entry prevents
+this by renaming the re-run's rows, e.g.
+`fondue-anneal-synth-legacyfix-step-67000`. The inspector still shows what the
+log itself recorded.
 
 Auto-discovery remains the default: matched folders are scanned, campaign names
 come from log metadata (else the folder name), and dev/test split is inferred

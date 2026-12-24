@@ -25,7 +25,7 @@ def sync_store(config: Config, store: Store) -> SyncResult:
     Deleted logs disappear from the store because the incoming set is built only
     from paths that still exist.
     """
-    # A scanner version or campaign-rule change can alter rows for unchanged
+    # A scanner version, campaign-rule or variant-rule change can alter rows for unchanged
     # files; rewrite every row (skip only the parse, not the upsert) then.
     rules_fingerprint = config.campaign_fingerprint()
     rebuild = (
@@ -58,12 +58,14 @@ def sync_store(config: Config, store: Store) -> SyncResult:
                 warnings += 1
             continue
         if row is not None:
-            rule = config.campaign_rule(campaign_folder(path))
+            folder = campaign_folder(path)
+            rule = config.campaign_rule(folder)
             campaign = rule.campaign if rule and rule.campaign else row.campaign
             split = rule.split if rule and rule.split else (
                 "test" if row.benchmark in config.test_benchmarks else "validation"
             )
-            incoming.append(replace(row, campaign=campaign, split=split))
+            model = config.variant_model(row.model, folder, campaign)
+            incoming.append(replace(row, model=model, campaign=campaign, split=split))
     incoming.extend(row for row in store.all() if row.path in seen and row.path not in {r.path for r in incoming})
     version_salt = f"{SCAN_VERSION}:{rules_fingerprint}"
     store.sync(incoming, force=rebuild, salt=version_salt)

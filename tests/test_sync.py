@@ -1,8 +1,10 @@
 from dataclasses import replace
+from pathlib import Path
 
 from worklog.config import CampaignRule
 from worklog.store import Store
 from worklog.sync import sync_store
+from worklog.views import build_snapshot
 
 from .helpers import make_log
 
@@ -103,7 +105,7 @@ def test_campaign_folder_override_sets_campaign_and_split(tmp_path, cfg):
 
 def test_default_config_does_not_rebuild_an_existing_cache(tmp_path, cfg):
     make_log(tmp_path / "speechval-a", campaign="speechval-a", model="m")
-    config = replace(cfg, roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite")
+    config = replace(cfg, roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite", variants=())
     store = Store(config.cache)
     assert sync_store(config, store).parsed == 1
     store.set_meta("scan_version", "3")
@@ -139,3 +141,63 @@ def test_sync_auto_split_stays_benchmark_derived(tmp_path, cfg):
         "speechval-dev": "validation",
         "speechval-test": "test",
     }
+
+
+FONDUE_RERUNS = (
+    ("speechval-fondue-anneal-synth-test", "fondue-anneal-synth-step-67000", 0.30),
+    ("speechval-fondue-anneal-synth-test-legacyfix", "fondue-anneal-synth-step-67000", 0.20),
+    ("speechval-fondue-anneal-synth-true-cased-test", "fondue-anneal-synth-step-67000", 0.25),
+    ("speechval-fondue-anneal-truecase-test", "fondue-anneal-truecase-step-640", 0.10),
+)
+
+
+def _fondue_reruns(tmp_path):
+    for hour, (campaign, model, wer) in enumerate(FONDUE_RERUNS):
+        make_log(
+            tmp_path / campaign, campaign=campaign, model=model, eval_model=f"melt//ckpt/{model}",
+            benchmark="voxpopuli-test", slice_id="asr-voxpopuli-en", task="asr",
+            dataset_id="voxpopuli-en", lang="en", src=None, tgt=None,
+            metrics={"corpus_wer_raw": wer}, created=f"2026-12-2{hour}T10:00:00+00:00",
+        )
+
+
+def test_reruns_of_one_checkpoint_are_separate_rows_of_the_same_table(tmp_path, cfg):
+    _fondue_reruns(tmp_path)
+    config = replace(cfg, roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite")
+    store = Store(config.cache)
+    sync_store(config, store)
+
+    snapshot = build_snapshot(config, store.winning(split="test"), [], "v", "now", split="test")
+    cells = {
+        cell["model"]: cell["value"]
+        for cell in snapshot["matrix"]["asr"]["cells"]
+        if cell["family"] == "VoxPopuli"
+    }
+    assert cells == {
+        "fondue-anneal-synth-step-67000": 0.30,
+        "fondue-anneal-synth-legacyfix-step-67000": 0.20,
+        "fondue-anneal-synth-true-case-step-67000": 0.25,
+        "fondue-anneal-truecase-step-640": 0.10,
+    }
+    # Each row is its own base, so "latest checkpoint only" hides none of them.
+    assert all(flags["latest"] for flags in snapshot["checkpoints"].values())
+    assert {row["model"]: Path(row["path"]).relative_to(tmp_path).parts[0] for row in snapshot["slices"]} == {
+        "fondue-anneal-synth-step-67000": "speechval-fondue-anneal-synth-test",
+        "fondue-anneal-synth-legacyfix-step-67000": "speechval-fondue-anneal-synth-test-legacyfix",
+        "fondue-anneal-synth-true-case-step-67000": "speechval-fondue-anneal-synth-true-cased-test",
+        "fondue-anneal-truecase-step-640": "speechval-fondue-anneal-truecase-test",
+    }
+
+
+def test_adding_variant_rules_renames_rows_already_cached(tmp_path, cfg):
+    _fondue_reruns(tmp_path)
+    config = replace(cfg, roots=(tmp_path,), include=("speechval-*",), cache=tmp_path / "w.sqlite")
+    store = Store(config.cache)
+    sync_store(replace(config, variants=()), store)
+    assert len(store.winning(split="test")) == 2
+    version = store.version()
+
+    sync_store(config, store)
+    assert len(store.winning(split="test")) == 4
+    assert store.version() != version
+    assert sync_store(config, store).parsed == 0

@@ -315,6 +315,11 @@ def test_the_anneal_families_are_separate_lines(cfg):
         ("fondue-anneal-synth-step-61000", "melt/fondue-anneal-synth"),
         ("fondue-anneal-nosynth-step-61000", "melt/fondue-anneal-nosynth"),
         ("fondue-step-55167", "melt/fondue"),
+        ("fondue-legacyfix-step-55167", "melt/fondue-legacyfix"),
+        ("fondue-anneal-synth-legacyfix-step-61000", "melt/fondue-anneal-synth-legacyfix"),
+        ("fondue-anneal-nosynth-legacyfix-step-61000", "melt/fondue-anneal-nosynth-legacyfix"),
+        ("fondue-anneal-synth-true-case-step-67000", "melt/fondue-anneal-synth-true-case"),
+        ("fondue-anneal-truecase-step-640", "melt/fondue-anneal-truecase"),
     ):
         assert cfg.lineage_for(model).id == expected
 

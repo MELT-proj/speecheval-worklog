@@ -179,3 +179,30 @@ def test_a_benchmark_cannot_be_validation_and_test(tmp_path):
     )
     with pytest.raises(ValueError, match="x-dev"):
         load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("campaign", "model", "expected"),
+    [
+        ("speechval-fondue-legacyfix", "fondue-step-55167", "fondue-legacyfix-step-55167"),
+        ("speechval-fondue-anneal-nosynth-legacyfix", "fondue-anneal-nosynth-step-64000",
+         "fondue-anneal-nosynth-legacyfix-step-64000"),
+        ("speechval-x-legacyfix", "step-100", "legacyfix-step-100"),
+        ("speechval-x-legacyfix", "canary-1b-v2", "canary-1b-v2-legacyfix"),
+        ("speechval-x-legacyfix", "fondue-legacyfix-step-1", "fondue-legacyfix-step-1"),
+        ("speechval-fondue-anneal-synth-true-cased-test", "fondue-anneal-synth-step-67000-true-case",
+         "fondue-anneal-synth-step-67000-true-case"),
+        ("speechval-fondue-anneal-truecase-test", "fondue-anneal-truecase-step-640",
+         "fondue-anneal-truecase-step-640"),
+        ("speechval-fondue", "fondue-step-55167", "fondue-step-55167"),
+    ],
+)  # fmt: skip
+def test_variant_campaigns_rename_their_models(campaign, model, expected):
+    assert load_config().variant_model(model, campaign) == expected
+
+
+def test_variant_rule_needs_a_campaign_and_a_label(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text("variants:\n  - {campaign: '*-x'}\n")
+    with pytest.raises(ValueError, match="variant rule"):
+        load_config(path)
